@@ -1,12 +1,7 @@
 name: Build and Release Electron App
 
+# Started by hand only: desktop builds are not published yet.
 on:
-  push:
-    branches:
-      - main
-      - 'release/v*'
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       promote_stable:
@@ -22,7 +17,7 @@ permissions:
 jobs:
   # Determine version and release type
   prepare:
-    if: github.repository == 'kclipsto/proxies-at-home'
+    if: github.repository == 'R0adRunn3r/deckcut'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -137,7 +132,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: proxxied-setup-${{ matrix.platform }}
+          name: deckcut-setup-${{ matrix.platform }}
           path: |
             dist-app/*.exe
             dist-app/*.AppImage

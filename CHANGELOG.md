@@ -1,3 +1,37 @@
+# Changelog
+
+## Since 0.1.0
+
+- An anonymous visit count without cookies (GoatCounter), a link for a donation and one to the author's other tools.
+- The Deckcut card back is the default of new projects, and the "Rose" one is not included any more; a browser that has it stored keeps it.
+- A second import waits for the one that is running instead of replacing it.
+- "Apply to All" in the card editor, and a card's bleed settings, change the open project only; they used to reach the cards of every project.
+- Undo of a deleted card brings its back with it; undo and redo of an import keep a two-faced card's second face.
+- A picture still shown by another card is never deleted with a copy of it.
+- Adjusted cards keep their darkening in the PDF, and sharpening in the picture archive matches the page.
+- "Disable for Export" for the holo effect is honoured.
+- Page cut guides have the same thickness on every shared edge.
+- Picture archive in sheet order, with a shared card back saved once.
+- One view at a time in a narrow desktop window; long tab names end with an ellipsis.
+- Addresses that do not exist answer 404.
+- The local server listens on this computer only and fetches public addresses only.
+- From this version on, Deckcut is released under the GNU Affero General Public License v3.0 or later.
+
+## [0.1.0] Deckcut, first release (2026-12-29)
+
+What Deckcut adds to the revision of Proxxied it was forked from:
+
+- Works in the browser alone: no server is needed for the games whose sources answer browsers; a small relay serves the others.
+- Games chosen by project, each a module of its own: Altered, Disney Lorcana, Flesh and Blood, Magic: The Gathering, One Piece Card Game, Pokémon, Riftbound, Sorcery: Contested Realm, Star Wars: Unlimited, Yu-Gi-Oh!, and "My own game" for a person's own pictures. Interface text names no game where it is meant for all.
+- Card size as a project setting, with presets and custom sizes.
+- PDF export with one picture per card, a lossless option, no page-size limit on resolution, and a sharper resampling filter.
+- Two-sided printing with a guided calibration and printer profiles.
+- Bleed types: extend the edge, mirror, soft mirror, solid colour; per card and for the project.
+- Transparent areas of uploaded pictures kept in print; cleaner corners and edges for pictures with see-through corners or soft edges.
+- Clearer messages after an import: what was not found, what waits for a choice, which printing was replaced.
+
+## Proxxied, before the fork
+
 ## [1.0.0] - 2026-02-22
 
 ### Changes

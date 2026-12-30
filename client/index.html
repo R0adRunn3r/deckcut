@@ -3,32 +3,88 @@
 
 <head>
   <meta charset="UTF-8" />
-  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="icon" href="/favicon.ico" sizes="48x48" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="mask-icon" href="/mask-icon.svg" color="#f2542d" />
+  <meta name="theme-color" content="#14161c" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
-  <title>Proxxied - Free MTG Proxy Generator | Print Magic: The Gathering Proxies</title>
-  <meta name="description" content="Create high-quality Magic: The Gathering proxy cards for free. Search any card, customize layouts, and print proxies for playtesting and casual play. No account required.">
-  <meta name="keywords" content="MTG proxy, Magic The Gathering proxy, proxy generator, MTG proxy maker, print MTG cards, playtesting cards, proxy cards, free MTG proxies">
+  <title>Deckcut — Print-ready card sheets for any game</title>
+  <meta name="description" content="Lay out game cards on print sheets and export print-ready PDFs. Search the cards of supported games or use your own pictures. Free, no account, in your browser.">
+  <meta name="keywords" content="print cards, card sheets, print and play, playtest cards, card game prototype, PDF">
+  <link rel="canonical" href="https://deckcut.app/">
 
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://proxxied.com/">
-  <meta property="og:title" content="Proxxied - Free MTG Proxy Generator">
-  <meta property="og:description" content="Create high-quality Magic: The Gathering proxy cards for free. Search any card, customize layouts, and print proxies for playtesting.">
-  <meta property="og:image" content="https://proxxied.com/logo.png">
+  <meta property="og:site_name" content="Deckcut">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="https://deckcut.app/">
+  <meta property="og:image" content="https://deckcut.app/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Deckcut: print-ready card sheets for any game">
+  <meta property="og:title" content="Deckcut — Print-ready card sheets">
+  <meta property="og:description" content="Lay out game cards on print sheets and export print-ready PDFs, from a card list or your own pictures.">
 
   <!-- Twitter -->
-  <meta name="twitter:card" content="summary">
-  <meta name="twitter:url" content="https://proxxied.com/">
-  <meta name="twitter:title" content="Proxxied - Free MTG Proxy Generator">
-  <meta name="twitter:description" content="Create high-quality Magic: The Gathering proxy cards for free. Search any card, customize layouts, and print proxies for playtesting.">
-  <meta name="twitter:image" content="https://proxxied.com/logo.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://deckcut.app/og-image.png">
+  <meta name="twitter:title" content="Deckcut — Print-ready card sheets">
+  <meta name="twitter:description" content="Lay out game cards on print sheets and export print-ready PDFs, from a card list or your own pictures.">
 
-  <!-- Additional SEO -->
-  <link rel="canonical" href="https://proxxied.com/">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "Deckcut",
+      "url": "https://deckcut.app/",
+      "description": "Lay out game cards on print sheets and export print-ready PDFs. Search the cards of supported games or use your own pictures. Free, no account, in your browser.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "Any",
+      "browserRequirements": "Requires JavaScript and a current browser",
+      "isAccessibleForFree": true,
+      "inLanguage": "en",
+      "image": "https://deckcut.app/og-image.png",
+      "featureList": [
+        "Card sheets as print-ready PDF at real size",
+        "Cards from a pasted list or from your own pictures",
+        "Bleed generated around every card",
+        "Cut guides, registration marks and a cutting template",
+        "Two-sided printing with printer calibration",
+        "Custom paper and card sizes",
+        "No account, projects stay in the browser"
+      ],
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    }
+  </script>
+
+  <style>
+    /* Read without JavaScript and by crawlers; the app replaces it on start. Shown only if the app has not started after a few seconds. */
+    .about { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.55; color: #374151; opacity: 0; animation: about-in 0.3s 4s forwards; }
+    .about h1 { font-size: 1.6rem; line-height: 1.25; font-weight: 600; margin: 0 0 0.8rem; color: #111827; }
+    .about h2 { font-size: 1.15rem; font-weight: 600; margin: 2rem 0 0.5rem; color: #111827; }
+    .about h3 { font-size: 1rem; font-weight: 600; margin: 1.2rem 0 0.2rem; color: #111827; }
+    .about p { margin: 0.4rem 0; }
+    .about ul, .about ol { padding-left: 1.4rem; margin: 0.4rem 0; }
+    .about ul { list-style: disc; }
+    .about ol { list-style: decimal; }
+    .about a { color: #c2410c; }
+    .about .note { font-size: 0.875rem; color: #6b7280; }
+    @media (prefers-color-scheme: dark) {
+      .about { color: #d1d5db; }
+      .about h1, .about h2, .about h3 { color: #fff; }
+      .about a { color: #fb923c; }
+      .about .note { color: #9ca3af; }
+    }
+    @keyframes about-in { to { opacity: 1; } }
+  </style>
+  <noscript><style>.about { animation: none; opacity: 1; }</style></noscript>
+
   <script>
     // Set initial background color based on color scheme preference to prevent flash
     (function () {
@@ -39,8 +95,56 @@
 </head>
 
 <body class="bg-gray-50 dark:bg-gray-900">
-  <div id="root"></div>
+  <div id="root">
+    <main class="about">
+      <h1>Deckcut: print-ready card sheets for any game</h1>
+      <p>Deckcut is a free web app that lays out game cards on sheets of paper and exports a PDF made for printing and cutting at home. Add cards from a list or from your own pictures, adjust them, and print them at exact size. It runs in your browser: there is no account, and your projects and pictures stay on your computer.</p>
+      <noscript><p><strong>Deckcut needs JavaScript: turn it on for this site and reload the page.</strong></p></noscript>
+
+      <h2>What you can print</h2>
+      <ul>
+        <li>Playtest decks for the supported card games, from a pasted card list</li>
+        <li>Cards and prototypes for a game you are designing, from your own pictures</li>
+        <li>Two-sided cards, with the card back you choose or your own</li>
+      </ul>
+
+      <h2>Supported games</h2>
+      <p>Cards can be found by name for Altered, Disney Lorcana, Flesh and Blood, Magic: The Gathering, One Piece Card Game, Pokémon, Riftbound, Sorcery: Contested Realm, Star Wars: Unlimited and Yu-Gi-Oh!. Any other game works with your own pictures.</p>
+      <p class="note">Deckcut is not affiliated with or endorsed by the publisher of any game. Printed cards are for personal playtesting, not for sale.</p>
+
+      <h2>How it works</h2>
+      <ol>
+        <li>Choose the game and paste a card list, or upload your pictures.</li>
+        <li>Pick the printing you want for each card, then set the paper, the card size, the bleed and the cut guides.</li>
+        <li>Export the PDF and print it at 100% scale.</li>
+      </ol>
+
+      <h2>Features</h2>
+      <ul>
+        <li>Bleed generated around every card, so a cut that is slightly off leaves no white edge</li>
+        <li>Cut guides, registration marks and a cutting template for cutting machines</li>
+        <li>Two-sided printing with a guided calibration for your printer</li>
+        <li>A4, Letter and custom paper; standard, Japanese and custom card sizes</li>
+        <li>High-resolution PDF, with brightness, sharpness and darkening adjustments for each card</li>
+        <li>Works in a current Chrome, Edge or Firefox</li>
+      </ul>
+
+      <h2>Questions</h2>
+      <h3>Is Deckcut free?</h3>
+      <p>Yes. There is nothing to pay, no account and no ads. It is free software, released under the AGPL-3.0 licence.</p>
+      <h3>Will it print at the right size?</h3>
+      <p>Yes. The PDF is at real scale: print it at 100%, without "fit to page".</p>
+      <h3>Where are my projects saved?</h3>
+      <p>In your browser, on your computer. Nothing is uploaded.</p>
+      <h3>Can I use my own pictures?</h3>
+      <p>Yes. Any picture can be a card, with or without bleed, at any card size.</p>
+
+      <p><a href="https://punktomato.com/">More tools at punktomato.com</a></p>
+    </main>
+  </div>
   <script type="module" src="/src/main.tsx"></script>
+  <!-- Anonymous visit count, no cookies (https://www.goatcounter.com). It skips localhost on its own. -->
+  <script data-goatcounter="https://deckcut.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </body>
 
 </html>

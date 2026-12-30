@@ -1,0 +1,9 @@
+# Headers Cloudflare adds to the site's files (the format is Cloudflare's own).
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+
+# Built files carry a hash of their content in their name: a changed file has another name
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
