@@ -14,7 +14,7 @@
 <img src="https://img.shields.io/badge/account-none-555" alt="No account">
 <a href="https://ko-fi.com/r0adrunn3r"><img src="https://img.shields.io/badge/Tip-555?logo=kofi&logoColor=white" alt="Tip on Ko-fi"></a>
 
-[Why Deckcut](#why-deckcut) | [Features](#features) | [New since the fork](#new-since-the-fork) | [Roadmap](#roadmap) | [Getting started](#getting-started) | [How it works](#how-it-works)
+[Why Deckcut](#why-deckcut) | [New since the fork](#new-since-the-fork) | [Features](#features) | [Roadmap](#roadmap) | [Getting started](#getting-started) | [How it works](#how-it-works)
 
 <sub>More tools at [punktomato.com](https://punktomato.com/)</sub>
 
@@ -43,6 +43,21 @@ Deckcut picks up from that revision so that the community keeps a tool that is:
 - **Shaped by the people who use it.** What gets built next comes from what players and designers ask for. If something is missing, [say so](#contributing).
 
 We are grateful to Proxxied's authors: without their work this project would not exist. Deckcut is an independent fork. It is not affiliated with proxxied.com or with the publisher of any game.
+
+## New since the fork
+
+What Deckcut has added to the revision of Proxxied it started from:
+
+- **It works in the browser alone.** No server is needed. A small [relay](relay/DEPLOY.md) helps only with the few sources that do not answer browsers.
+- **Games as modules.** Ten games, eight of them new, each behind one contract, plus "My own game". The interface names no game where it speaks to everyone.
+- **Card size as a project setting**, with presets and custom sizes.
+- **A new PDF export:** one picture per card, a lossless option, no limit from the page size on resolution, a sharper resizing filter.
+- **Two-sided printing with a guided calibration** and printer profiles.
+- **Bleed types:** extend, mirror, soft mirror and solid colour, per project and per card.
+- **Transparency** of uploaded pictures kept in print, and cleaner corners and edges.
+- **Safer projects:** actions stay within the open project, undo brings back a card with its back, and a picture another card still shows is never deleted.
+- **Clearer imports**, a picture archive in sheet order and a layout for narrow windows.
+- **Cleanup and bug fixes** across the app: a tidier codebase, a hardened local server, and many defects fixed in card data, export and page guides. The full list is in the [changelog](CHANGELOG.md).
 
 ## Features
 
@@ -111,21 +126,6 @@ Brightness, contrast, saturation, sharpness and noise reduction for each card, w
 - Several projects, kept in the browser. Undo and redo, with a history to go back through.
 - Drag cards to reorder them, sort and filter them, find one by name.
 - Light and dark theme. A layout for phones and narrow windows.
-
-## New since the fork
-
-What Deckcut has added to the revision of Proxxied it started from:
-
-- **It works in the browser alone.** No server is needed. A small [relay](relay/DEPLOY.md) helps only with the few sources that do not answer browsers.
-- **Games as modules.** Ten games, eight of them new, each behind one contract, plus "My own game". The interface names no game where it speaks to everyone.
-- **Card size as a project setting**, with presets and custom sizes.
-- **A new PDF export:** one picture per card, a lossless option, no limit from the page size on resolution, a sharper resizing filter.
-- **Two-sided printing with a guided calibration** and printer profiles.
-- **Bleed types:** extend, mirror, soft mirror and solid colour, per project and per card.
-- **Transparency** of uploaded pictures kept in print, and cleaner corners and edges.
-- **Safer projects:** actions stay within the open project, undo brings back a card with its back, and a picture another card still shows is never deleted.
-- **Clearer imports**, a picture archive in sheet order and a layout for narrow windows.
-- **Cleanup and bug fixes** across the app: a tidier codebase, a hardened local server, and many defects fixed in card data, export and page guides. The full list is in the [changelog](CHANGELOG.md).
 
 ## Roadmap
 
