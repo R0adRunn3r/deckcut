@@ -1,3 +1,4 @@
+import { neutralButtonClass } from "@/components/common/buttonStyles";
 import { useSettingsStore } from "@/store";
 import type { LayoutPreset, PageOrientation } from "@/store/settings";
 import { Button, Label, Select, ToggleSwitch } from "flowbite-react";
@@ -59,11 +60,10 @@ export function PageSizeControl() {
 
   const isCustom = pageSizePreset === "Custom";
 
-  // Local state for input values to prevent focus loss while typing
+  // Local state, so that the inputs keep focus while the user types
   const [localWidth, setLocalWidth] = useState(pageWidth.toFixed(2));
   const [localHeight, setLocalHeight] = useState(pageHeight.toFixed(2));
 
-  // Sync local state when store values change (e.g., preset change, unit toggle)
   useEffect(() => {
     setLocalWidth(pageWidth.toFixed(2));
     setLocalHeight(pageHeight.toFixed(2));
@@ -74,7 +74,6 @@ export function PageSizeControl() {
     if (!isNaN(value) && value > 0) {
       setPageWidth(value);
     } else {
-      // Reset to store value if invalid
       setLocalWidth(pageWidth.toFixed(2));
     }
   };
@@ -84,7 +83,6 @@ export function PageSizeControl() {
     if (!isNaN(value) && value > 0) {
       setPageHeight(value);
     } else {
-      // Reset to store value if invalid
       setLocalHeight(pageHeight.toFixed(2));
     }
   };
@@ -127,7 +125,7 @@ export function PageSizeControl() {
           step={0.1}
           min={0.1}
         />
-        <div className="text-white">×</div>
+        <div className="text-gray-500 dark:text-gray-300" aria-hidden="true">×</div>
         <NumberInput
           id="page-height-input"
           disabled={!isCustom}
@@ -165,7 +163,7 @@ export function PageSizeControl() {
         </div>
       )}
 
-      <Button className="w-full" color="blue" onClick={swapPageOrientation}>
+      <Button className={`w-full ${neutralButtonClass}`} color="light" onClick={swapPageOrientation}>
         <RefreshCw className="size-4 mr-2" />
         Swap Orientation
       </Button>
