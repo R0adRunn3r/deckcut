@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+
+# --- Install deps for the server package
+FROM node:20-alpine AS deps
+WORKDIR /app/server
+
+# better-sqlite3 requires build tools for native module compilation
+RUN apk add --no-cache python3 make g++
+
+# Install only server deps
+COPY server/package*.json ./
+RUN npm ci
+
+# --- Build TypeScript -> server/dist/server/src/index.js
+FROM node:20-alpine AS build
+WORKDIR /app/server
+
+# Reuse installed node_modules from deps
+COPY --from=deps /app/server/node_modules ./node_modules
+
+# Copy the actual server source (tsconfig.json is inside server/)
+COPY server/ ./
+
+# Copy shared types (referenced by server code)
+COPY shared/ ../shared/
+
+# This should output to /app/server/dist/server/src/index.js
+RUN npm run build
+
+# --- Runtime image
+FROM node:20-alpine AS runtime
+WORKDIR /app/server
+ENV NODE_ENV=production
+
+# Only ship what we need to run: the built dist
+COPY --from=build /app/server/dist ./dist
+
+# Server package.json + lockfile for prod deps
+COPY server/package*.json ./
+RUN npm ci --omit=dev
+
+# Koyeb will set PORT; make sure your code uses process.env.PORT
+EXPOSE 3001
+CMD ["node", "dist/server/src/index.js"]
