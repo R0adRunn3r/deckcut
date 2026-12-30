@@ -25,7 +25,7 @@ describe("the About window", () => {
     it("offers a donation and the author's other tools", () => {
         render(<AboutModal isOpen onClose={vi.fn()} />);
         expect(screen.getByRole("link", { name: "Buy me a coffee" })).toHaveAttribute("href", "https://ko-fi.com/r0adrunn3r");
-        expect(screen.getByRole("link", { name: "More tools at punktomato.com" })).toHaveAttribute("href", "https://punktomato.com/");
+        expect(screen.getByRole("link", { name: "punktomato.com" })).toHaveAttribute("href", "https://punktomato.com/");
     });
 
     it("shows the version of the root package.json on the web, with no update channel", () => {
