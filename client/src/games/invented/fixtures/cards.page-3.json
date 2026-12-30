@@ -1,0 +1,13 @@
+{"version":"7","page":3,"pages":3,"cards":[
+{"id":"HB1-031","card":"HB1-031","name":"Captain Nell","set":"HB1","number":"031","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-031.webp"},
+{"id":"HB2-005","card":"HB2-005","name":"Captain Nell","set":"HB2","number":"005","rarity":"rare","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB2-005.webp"},
+{"id":"PR-001","card":"PR-001","name":"Captain Nell","set":"PR","number":"001","rarity":"promo","type":"Ally","image":"https://pictures.lantern-tide.example/cards/PR-001.webp"},
+{"id":"PR-001-A","card":"PR-001","name":"Captain Nell","set":"PR","number":"001","rarity":"promo","type":"Ally","image":"https://pictures.lantern-tide.example/cards/PR-001-A.webp"},
+{"id":"HB2-001","name":"Drowned Choir","color":"yellow","set":"HB2","number":"001","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB2-001.webp"},
+{"id":"HB2-002","name":"Drowned Choir, Reborn","color":"yellow","set":"HB2","number":"002","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB2-002.webp"},
+{"id":"HB2-003","name":"Lantern Row","set":"HB2","number":"003","rarity":"common","type":"Place","image":"https://pictures.lantern-tide.example/cards/HB2-003.webp","sideways":[true]},
+{"id":"HB1-T01","name":"Gull","set":"HB1","number":"T01","rarity":"common","type":"Token","image":"https://pictures.lantern-tide.example/cards/HB1-T01.webp","token":true},
+{"id":"HB1-T02","name":"Crab","set":"HB1","number":"T02","rarity":"common","type":"Token","image":"https://pictures.lantern-tide.example/cards/HB1-T02.webp","token":true},
+{"id":"HB1-T03","name":"Fog Bell","set":"HB1","number":"T03","rarity":"common","type":"Token","image":"https://pictures.lantern-tide.example/cards/HB1-T03.webp","token":true},
+{"id":"HB2-T01","name":"Gull","set":"HB2","number":"T01","rarity":"common","type":"Token","image":"https://pictures.lantern-tide.example/cards/HB2-T01.webp","token":true}
+]}

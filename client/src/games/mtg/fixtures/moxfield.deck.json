@@ -1,0 +1,6 @@
+{"id":"x","publicId":"ly1m26eBokyw3NnYO-yYNA","name":"A deck",
+"commanders":{"Krenko, Mob Boss":{"quantity":1,"boardType":"commanders","card":{"id":"1","scryfall_id":"a","name":"Krenko, Mob Boss","set":"DDT","cn":"52","type_line":"Legendary Creature — Goblin Warrior"}}},
+"companions":{},
+"mainboard":{"Lightning Bolt":{"quantity":4,"boardType":"mainboard","card":{"id":"2","scryfall_id":"b","name":"Lightning Bolt","set":"m10","cn":"146","type_line":"Instant"}}},
+"sideboard":{"Treasure":{"quantity":1,"boardType":"sideboard","card":{"id":"3","scryfall_id":"c","name":"Treasure","set":"tafr","cn":"15","type_line":"Token Artifact — Treasure"}}},
+"maybeboard":{}}

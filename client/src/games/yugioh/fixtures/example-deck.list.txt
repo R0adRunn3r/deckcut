@@ -1,0 +1,17 @@
+// Yu-Gi-Oh! Deck List 
+== MONSTER CARDS (9 cards) == 
+3 Ash Blossom & Joyous Spring
+3 Effect Veiler
+1 Dark Magician
+2 D.D. Crow
+== SPELL CARDS (3 cards) == 
+1 Parallel Teleport
+1 Monster Reborn
+1 Scapegoat
+== TRAP CARDS (3 cards) == 
+2 Mirror Force
+1 Limit Reverse
+== EXTRA DECK (4 cards) == 
+1 Stardust Dragon
+1 Number 39: Utopia
+2 Decode Talker

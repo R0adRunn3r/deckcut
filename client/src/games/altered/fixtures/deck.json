@@ -1,0 +1,13 @@
+{
+  "cards": [
+    { "cardReference": "ALT_CORE_B_AX_01_C", "quantity": 1 },
+    { "cardReference": "ALT_CORE_B_AX_04_C", "quantity": 3 },
+    { "cardReference": "ALT_CORE_B_AX_04_R1", "quantity": 2 },
+    { "cardReference": "ALT_COREKS_B_AX_08_R2", "quantity": 3 },
+    { "cardReference": "ALT_EOLE_B_AX_107_C", "quantity": 3 },
+    { "cardReference": "ALT_CORE_B_AX_21_C", "quantity": 2 },
+    { "cardReference": "ALT_FUGUE_B_AX_131_C", "quantity": 3 },
+    { "cardReference": "ALT_EOLE_B_LY_122_E", "quantity": 1 },
+    { "cardReference": "ALT_CORE_B_YZ_07_U_1", "quantity": 1 }
+  ]
+}

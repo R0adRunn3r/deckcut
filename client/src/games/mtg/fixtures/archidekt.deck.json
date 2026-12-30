@@ -1,0 +1,5 @@
+{"id":123456,"name":"A deck","cards":[
+{"quantity":1,"categories":["Commander"],"card":{"id":1,"uid":"a","artist":"","collectorNumber":"52","edition":{"editioncode":"ddt","editionname":""},"oracleCard":{"id":1,"name":"Krenko, Mob Boss","types":["Creature"]}}},
+{"quantity":4,"categories":["Instant"],"card":{"id":2,"uid":"b","artist":"","collectorNumber":"146","edition":{"editioncode":"M10","editionname":""},"oracleCard":{"id":2,"name":"Lightning Bolt","types":["Instant"]}}},
+{"quantity":2,"categories":["tokens"],"card":{"id":3,"uid":"c","artist":"","collectorNumber":"15","edition":{"editioncode":"tafr","editionname":""},"oracleCard":{"id":3,"name":"Treasure","types":["Artifact"]}}}
+],"categories":[]}

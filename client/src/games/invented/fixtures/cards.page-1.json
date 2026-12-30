@@ -1,0 +1,12 @@
+{"version":"7","page":1,"pages":3,"cards":[
+{"id":"HB1-001","name":"Harbor Watch","color":"red","set":"HB1","number":"001","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-001.webp"},
+{"id":"HB1-002","name":"Harbor Watch","color":"yellow","set":"HB1","number":"002","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-002.webp"},
+{"id":"HB1-003","name":"Harbor Watch","color":"blue","set":"HB1","number":"003","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-003.webp"},
+{"id":"HB1-004","name":"Tide Caller","color":"red","set":"HB1","number":"004","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-004.webp"},
+{"id":"HB1-004-A","name":"Tide Caller","color":"red","set":"HB1","number":"004","rarity":"special","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-004-A.webp"},
+{"id":"HB2-004","name":"Tide Caller","color":"red","set":"HB2","number":"004","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB2-004.webp"},
+{"id":"HB1-010","name":"Old Lighthouse","set":"HB1","number":"010","rarity":"common","type":"Place","image":"https://pictures.lantern-tide.example/cards/HB1-010.webp","sideways":[true]},
+{"id":"HB1-011","name":"Breakwater","set":"HB1","number":"011","rarity":"common","type":"Place","image":"https://pictures.lantern-tide.example/cards/HB1-011.webp","sideways":[true]},
+{"id":"HB1-012","name":"Salt & Rope","set":"HB1","number":"012","rarity":"common","type":"Event","image":"https://pictures.lantern-tide.example/cards/HB1-012.webp?1709690747"},
+{"id":"HB1-013","name":"Night Market","set":"HB1","number":"013","rarity":"common","type":"Place","image":"https://pictures.lantern-tide.example/cards/HB1-013.webp","names":{"de":"Nachtmarkt","fr":"Marché de nuit"}}
+]}

@@ -1,0 +1,10 @@
+{
+	"type": "npm",
+	"name": "@flesh-and-blood/cards",
+	"version": "7.3.30",
+	"links": {
+		"self": "https://data.jsdelivr.com/v1/packages/npm/@flesh-and-blood/cards@7.3.30",
+		"entrypoints": "https://data.jsdelivr.com/v1/packages/npm/@flesh-and-blood/cards@7.3.30/entrypoints",
+		"stats": "https://data.jsdelivr.com/v1/stats/packages/npm/@flesh-and-blood/cards@7.3.30"
+	}
+}

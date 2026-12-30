@@ -1,0 +1,32 @@
+# The Worker's configuration. What to do with it: DEPLOY.md.
+name = "deckcut-relay"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+# Reached at its own address of the site's domain, not at the account's workers.dev name
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "relay.deckcut.app"
+custom_domain = true
+
+[vars]
+# The addresses of the app, separated by commas, without a slash at the end.
+# Pages of any other site are refused. Put the published site's address first.
+APP_ORIGINS = "https://deckcut.app"
+
+# Where pictures and card data are kept.
+[[r2_buckets]]
+binding = "KEPT"
+bucket_name = "deckcut-relay"
+
+# Requests from one address: 300 in 60 seconds, in each of Cloudflare's locations.
+# namespace_id is any number no other Worker of the account uses.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "5275"
+simple = { limit = 300, period = 60 }
+
+# No record of who asked for what.
+[observability]
+enabled = false

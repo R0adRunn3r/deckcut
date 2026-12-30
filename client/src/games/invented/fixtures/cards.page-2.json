@@ -1,0 +1,13 @@
+{"version":"7","page":2,"pages":3,"cards":[
+{"id":"HB1-014","name":"Åse's Boat","set":"HB1","number":"014","rarity":"common","type":"Item","image":"https://pictures.lantern-tide.example/cards/HB1-014.webp","names":{"de":"Åses Boot","fr":"Le bateau d'Åse"}},
+{"id":"HB1-015","name":"30,000-Year Turtle","set":"HB1","number":"015","rarity":"rare","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-015.webp"},
+{"id":"HB1-016","name":"Who Goes There?","set":"HB1","number":"016","rarity":"common","type":"Event","image":"https://pictures.lantern-tide.example/cards/HB1-016.webp"},
+{"id":"HB1-017","name":"Net Caster","set":"HB1","number":"017","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-017.webp","makes":["Gull","Crab","Fog Bell"]},
+{"id":"HB1-018","name":"Fog Bell","color":"blue","set":"HB1","number":"018","rarity":"common","type":"Item","image":"https://pictures.lantern-tide.example/cards/HB1-018.webp"},
+{"id":"HB2-018","name":"Fog Bell","color":"red","set":"HB2","number":"018","rarity":"common","type":"Item","image":"https://pictures.lantern-tide.example/cards/HB2-018.webp"},
+{"id":"HB1-020","name":"Keeper of the Lamp","set":"HB1","number":"020","rarity":"leader","type":"Leader","image":"https://pictures.lantern-tide.example/cards/HB1-020.webp","back":{"name":"The Lamp Unbound","image":"https://pictures.lantern-tide.example/cards/HB1-020_back.webp"},"sideways":[true,false]},
+{"id":"HB1-020-A","name":"Keeper of the Lamp","set":"HB1","number":"020","rarity":"special","type":"Leader","image":"https://pictures.lantern-tide.example/cards/HB1-020-A.webp","back":{"name":"The Lamp Unbound","image":"https://pictures.lantern-tide.example/cards/HB1-020-A_back.webp"},"sideways":[true,false]},
+{"id":"HB1-021","name":"Sea Witch","set":"HB1","number":"021","rarity":"leader","type":"Leader","image":"https://pictures.lantern-tide.example/cards/HB1-021.webp","back":{"name":"Sea Witch, Awakened","image":"https://pictures.lantern-tide.example/cards/HB1-021_back.webp"}},
+{"id":"HB1-030","card":"HB1-030","name":"Captain Nell","set":"HB1","number":"030","rarity":"common","type":"Ally","image":"https://pictures.lantern-tide.example/cards/HB1-030.webp"},
+{"id":"HB2-009","name":"Sunken Stair","set":"HB2","number":"009","rarity":"common","type":"Place"}
+]}
