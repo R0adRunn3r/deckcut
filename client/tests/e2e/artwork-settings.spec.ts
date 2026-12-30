@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test('Artwork Modal Opens', async ({ page, browserName }) => {
     test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
 
-    await page.goto('/');
+    await openApp(page);
 
     // Add a card
     await page.getByPlaceholder(/1x Sol Ring/).fill('1 Forest');

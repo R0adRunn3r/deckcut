@@ -108,7 +108,7 @@ describe("CardbackTile", () => {
         });
 
         it('should NOT show pencil or trash icons for builtin cardback', () => {
-            render(<CardbackTile {...defaultProps} origin="builtin" source="Proxxied" />);
+            render(<CardbackTile {...defaultProps} origin="builtin" source="Deckcut" />);
             expect(screen.queryByTitle('Delete cardback')).toBeNull();
             expect(screen.queryByTitle('Rename')).toBeNull();
         });

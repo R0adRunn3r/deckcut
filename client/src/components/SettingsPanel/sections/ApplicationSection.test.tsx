@@ -7,21 +7,19 @@ import { ApplicationSection } from './ApplicationSection';
 const mockState = vi.hoisted(() => ({
     showProcessingToasts: true,
     decklistSortAlpha: false,
-    preferredArtSource: 'scryfall' as 'scryfall' | 'mpc',
 }));
 
 const mockSetters = vi.hoisted(() => ({
     resetSettings: vi.fn(),
     setShowProcessingToasts: vi.fn(),
     setDecklistSortAlpha: vi.fn(),
-    setPreferredArtSource: vi.fn(),
 }));
 
 vi.mock('@/store/settings', () => ({
-    useSettingsStore: vi.fn((selector) => {
-        const state = { ...mockState, ...mockSetters };
-        return selector(state);
-    }),
+    useSettingsStore: Object.assign(
+        vi.fn((selector) => selector({ ...mockState, ...mockSetters })),
+        { getState: () => ({ ...mockState, ...mockSetters }) },
+    ),
 }));
 
 vi.mock('flowbite-react', () => ({
@@ -41,18 +39,6 @@ vi.mock('flowbite-react', () => ({
 }));
 
 vi.mock('@/components/common', () => ({
-    ArtSourceToggle: ({
-        value,
-        onChange,
-    }: {
-        value: string;
-        onChange: (val: 'scryfall' | 'mpc') => void;
-    }) => (
-        <div data-testid="art-source-toggle" data-value={value}>
-            <button data-testid="toggle-btn-mpc" onClick={() => onChange('mpc')}>MPC Autofill</button>
-            <button data-testid="toggle-btn-scryfall" onClick={() => onChange('scryfall')}>Scryfall</button>
-        </div>
-    ),
     AutoTooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     UpdateChannelSelector: () => <div data-testid="update-channel-selector">UpdateChannelSelector</div>,
 }));
@@ -76,8 +62,15 @@ vi.mock('@/db', () => ({
         cardMetadataCache: { clear: vi.fn() },
         mpcSearchCache: { clear: vi.fn() },
         imageCache: { clear: vi.fn() },
+        effectCache: { clear: vi.fn() },
         scryfallSetsCache: { clear: vi.fn() },
+        scryfallCache: { clear: vi.fn() },
     },
+}));
+
+// The storage block measures and clears caches on its own (see StorageSettings.test.tsx)
+vi.mock('./StorageSettings', () => ({
+    StorageSettings: () => <div data-testid="storage-settings">StorageSettings</div>,
 }));
 
 vi.mock('@/helpers/cancellationService', () => ({
@@ -95,7 +88,6 @@ describe('ApplicationSection', () => {
         vi.clearAllMocks();
         mockState.showProcessingToasts = true;
         mockState.decklistSortAlpha = false;
-        mockState.preferredArtSource = 'scryfall';
 
         // Mock window.location with reload
         delete (window as unknown as { location?: Location }).location;
@@ -119,6 +111,20 @@ describe('ApplicationSection', () => {
             render(<ApplicationSection />);
             fireEvent.click(screen.getByText('Reset App Data'));
             expect(screen.getByText('Confirm Reset App Data')).toBeDefined();
+        });
+
+        it('says what is deleted and what is kept', () => {
+            render(<ApplicationSection />);
+            fireEvent.click(screen.getByText('Reset App Data'));
+            expect(screen.getByText(/deletes all projects, cards, uploads, settings and caches/)).toBeDefined();
+            expect(screen.getByText(/cardbacks, printer profiles and saved defaults are kept/)).toBeDefined();
+        });
+
+        it('sits in the Storage group, after the cache list', () => {
+            render(<ApplicationSection />);
+            const storage = screen.getByTestId('storage-settings');
+            const reset = screen.getByText('Reset App Data');
+            expect(storage.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         });
 
         it('should close modal when No, cancel is clicked', () => {
@@ -177,6 +183,8 @@ describe('ApplicationSection', () => {
                 expect(db.cardMetadataCache.clear).toHaveBeenCalled();
                 expect(db.mpcSearchCache.clear).toHaveBeenCalled();
                 expect(db.scryfallSetsCache.clear).toHaveBeenCalled();
+                expect(db.scryfallCache.clear).toHaveBeenCalled();
+                expect(db.effectCache.clear).toHaveBeenCalled();
 
                 // 4. LocalStorage
                 expect(mockRemoveItem).toHaveBeenCalledWith('cardback-delete-confirm-disabled');
@@ -210,18 +218,15 @@ describe('ApplicationSection', () => {
     });
 
 
-    describe('preferred art source', () => {
-        it('should call setPreferredArtSource(mpc) when MPC is selected', () => {
-            mockState.preferredArtSource = 'scryfall';
+    describe('picture source', () => {
+        it('is no longer chosen here: the choice sits beside the game, in the upload column', () => {
             render(<ApplicationSection />);
-            fireEvent.click(screen.getByTestId('toggle-btn-mpc'));
-            expect(mockSetters.setPreferredArtSource).toHaveBeenCalledWith('mpc');
+            expect(screen.queryByText('Preferred Art Source')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('art-source-toggle')).not.toBeInTheDocument();
         });
-        it('should call setPreferredArtSource(scryfall) when Scryfall is selected', () => {
-            mockState.preferredArtSource = 'mpc';
+        it('says what the card language is for without naming a catalogue', () => {
             render(<ApplicationSection />);
-            fireEvent.click(screen.getByTestId('toggle-btn-scryfall'));
-            expect(mockSetters.setPreferredArtSource).toHaveBeenCalledWith('scryfall');
+            expect(document.body.textContent).not.toMatch(/Scryfall|MPC/);
         });
     });
 

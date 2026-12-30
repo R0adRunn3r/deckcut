@@ -5,7 +5,6 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:prerender": "react-static-prerender --with-build && sed -i 's|http://localhost:[0-9]\\+/|./|g' static-pages/index.html",
     "lint": "eslint .",
     "test": "vitest run -c vite.config.ts",
     "test:ui": "vitest --ui --coverage.enabled=true",
@@ -18,7 +17,6 @@
     "@dnd-kit/modifiers": "^9.0.0",
     "@dnd-kit/sortable": "^10.0.0",
     "@floating-ui/react": "^0.27.16",
-    "@microsoft/fetch-event-source": "^2.0.1",
     "@pixi/react": "^8.0.5",
     "@react-spring/web": "^10.0.3",
     "@tailwindcss/vite": "^4.1.18",

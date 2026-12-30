@@ -1,8 +1,9 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Settings Tabs & Panels', () => {
     test.beforeEach(async ({ page }) => {
-        await page.goto('/');
+        await openApp(page);
     });
 
     test('should toggle settings panel visibility', async ({ page }) => {

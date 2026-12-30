@@ -4,12 +4,15 @@ import { parseImageIdFromUrl } from "./imageHelper";
 import { generateUUID } from "./uuid";
 import { extractMpcIdentifierFromImageId, getMpcAutofillImageUrl } from "./mpcAutofillApi";
 import { detectBleed } from "./cardDimensions";
+import type { CardSize } from "./cardSize";
+import { openAnotherProject, useProjectStore } from "@/store/projectStore";
+import { cardSizeOf, useSettingsStore } from "@/store/settings";
+import { bleedFieldsFor } from "./imageSpecs";
+import { askToKeepStorage } from "./storageQuota";
+import { gameOfSource, ownerOfPicture } from "@/games/descriptions";
+import { explicitGameOf, gameOfCard, projectGameOf, sourceOfCard } from "@/games/legacy";
 
-/**
- * Calculates the SHA-256 hash of a file or blob.
- * @param blob The file or blob to hash.
- * @returns A hex string representation of the hash.
- */
+/** SHA-256, in hex. */
 export async function hashBlob(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
   const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
@@ -17,27 +20,29 @@ export async function hashBlob(blob: Blob): Promise<string> {
   return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// --- Image Management ---
+/** bleedFieldsFor, without an `autoBleed` key when it is undefined. */
+function newCardBleed(imageId: string | undefined, flag: boolean | undefined, mark?: boolean): Pick<CardOption, "hasBuiltInBleed" | "autoBleed"> {
+  const fields = bleedFieldsFor(imageId, flag, mark);
+  return fields.autoBleed === undefined ? { hasBuiltInBleed: fields.hasBuiltInBleed } : fields;
+}
 
 /**
- * Adds a new upload library image to the database, handling deduplication.
- * If the image already exists, its refCount is incremented.
- * If it's new, it's added with a refCount of 1.
- * @param blob The image blob to add.
- * @returns The ID (hash) of the image in the database.
+ * Adds an upload, or one more reference to it when its content is already stored. Returns its id (the hash plus `suffix`).
+ * @param cardSize used to detect the bleed when `hasBuiltInBleed` is not given
  */
 export async function addUploadLibraryImage(
   blob: Blob,
   suffix: string = "",
   displayName?: string,
-  hasBuiltInBleed?: boolean
+  hasBuiltInBleed?: boolean,
+  cardSize: Pick<CardSize, "widthMm" | "heightMm"> = cardSizeOf(useSettingsStore.getState())
 ): Promise<string> {
   const hash = await hashBlob(blob);
   const imageId = suffix ? `${hash}${suffix}` : hash;
   let effectiveHasBleed = hasBuiltInBleed;
   if (effectiveHasBleed === undefined) {
     const bmp = await createImageBitmap(blob);
-    effectiveHasBleed = detectBleed(bmp.width, bmp.height);
+    effectiveHasBleed = detectBleed(bmp.width, bmp.height, cardSize);
     bmp.close();
   }
 
@@ -54,7 +59,6 @@ export async function addUploadLibraryImage(
       });
     }
 
-    // 2. Also create/update entry in images cache for processing
     const existingImage = await db.images.get(imageId);
     if (existingImage) {
       await db.images.update(imageId, {
@@ -74,13 +78,8 @@ export async function addUploadLibraryImage(
 }
 
 /**
- * Adds a new Scryfall/remote image to the database, handling deduplication.
- * If the image URL already exists, its refCount is incremented.
- * If it's new, it's added with a refCount of 1.
- * @param imageUrls The remote URLs of the image.
- * @param count Number of references to add.
- * @param prints Optional per-print metadata for artwork selection.
- * @returns The ID (URL) of the image in the database.
+ * Adds a remote image, or `count` more references to it when it is already stored. Returns its id.
+ * @param prints the card's other printings, for the artwork picker
  */
 export async function addRemoteImage(
   imageUrls: string[],
@@ -96,7 +95,6 @@ export async function addRemoteImage(
     const existingImage = await db.images.get(imageId);
 
     if (existingImage) {
-      // Update refCount, and update prints if not already set
       const updates: Partial<import("../db").Image> = {
         refCount: existingImage.refCount + count,
       };
@@ -119,12 +117,7 @@ export async function addRemoteImage(
   return imageId;
 }
 
-/**
- * Adds multiple remote images to the database in a single batch operation.
- * Much faster than calling addRemoteImage sequentially.
- * @param images Array of image data objects
- * @returns Map of first URL to ImageID
- */
+/** addRemoteImage for many images in one batch. Returns each image's id by its first URL. */
 export async function addRemoteImages(
   images: Array<{
     imageUrls: string[];
@@ -136,7 +129,6 @@ export async function addRemoteImages(
   const result = new Map<string, string>();
   if (!images || images.length === 0) return result;
 
-  // 1. Calculate IDs and deduplicate inputs
   const inputsById = new Map<string, {
     id: string;
     urls: string[];
@@ -148,7 +140,6 @@ export async function addRemoteImages(
   for (const img of images) {
     if (!img.imageUrls || img.imageUrls.length === 0) continue;
 
-    // Use consistent ID generation logic
     const firstUrl = img.imageUrls[0];
     const imageId = parseImageIdFromUrl(firstUrl);
     result.set(firstUrl, imageId);
@@ -170,11 +161,9 @@ export async function addRemoteImages(
     }
   }
 
-  // 2. Fetch existing images in one batch
   const imageIds = Array.from(inputsById.keys());
   const existingImages = await db.images.bulkGet(imageIds);
 
-  // 3. Separate into updates and inserts
   const updates: { key: string; changes: Partial<Image> }[] = [];
   const inserts: Image[] = [];
 
@@ -203,7 +192,6 @@ export async function addRemoteImages(
     }
   }
 
-  // 4. Perform bulk DB operations
   await db.transaction("rw", db.images, async () => {
     if (inserts.length > 0) {
       await db.images.bulkAdd(inserts);
@@ -216,46 +204,66 @@ export async function addRemoteImages(
   return result;
 }
 
-// This is a private helper and should not be exported.
-// It assumes it's already running within an active transaction.
-async function _removeImageRef_transactional(imageId: string, source?: ImageSource): Promise<void> {
-  if (!imageId) return;
-
-  // Cardbacks don't need ref counting
-  if (source === ImageSource.Cardback) return;
-
-  const image = await db.images.get(imageId);
-  if (image) {
-    if (image.refCount > 1) {
-      // Just decrement the reference count
-      await db.images.update(imageId, { refCount: image.refCount - 1 });
-    } else {
-      // Delete the image if it's the last reference
-      await db.images.delete(imageId);
-    }
-  }
-}
-
 /**
- * Decrements the reference count for an image. If the count reaches 0,
- * the image is deleted from the database.
- * @param imageId The ID of the image to dereference.
- * @param source The source of the image to determine if ref counting is needed.
+ * Adds references to images. Must be called inside a transaction on db.images.
+ * @param records the images as they were, to add back those deleted since
  */
-export async function removeImageRef(imageId: string, source?: ImageSource): Promise<void> {
-  if (!imageId) return;
-
-  // This function now safely wraps the core logic in a transaction.
-  await db.transaction("rw", db.images, () => {
-    return _removeImageRef_transactional(imageId, source);
+export async function addImageRefs(uses: ReadonlyMap<string, number>, records?: ReadonlyMap<string, Image>): Promise<void> {
+  const ids = [...uses.keys()];
+  const images = await db.images.bulkGet(ids);
+  const updates: { key: string; changes: { refCount: number } }[] = [];
+  const missing: Image[] = [];
+  ids.forEach((id, i) => {
+    const count = uses.get(id)!;
+    const image = images[i];
+    const record = records?.get(id);
+    if (image) updates.push({ key: id, changes: { refCount: image.refCount + count } });
+    else if (record) missing.push({ ...record, refCount: count });
   });
+  await db.images.bulkUpdate(updates);
+  await db.images.bulkAdd(missing);
 }
 
 /**
- * Adds a new card to the database, linking it to an image.
- * This function assumes the image reference has already been accounted for.
- * @param cardData The card data to add.
- * @param options.startOrder Explicit starting order for the first card. If provided, cards will be ordered sequentially from this value.
+ * Removes references from images and deletes the images left without any.
+ * Must be called inside a transaction on db.cards and db.images, after the cards have been written.
+ */
+export async function dropImageRefs(uses: ReadonlyMap<string, number>): Promise<void> {
+  const ids = [...uses.keys()];
+  const images = await db.images.bulkGet(ids);
+  const updates: { key: string; changes: { refCount: number } }[] = [];
+  const unused: string[] = [];
+  for (const [i, id] of ids.entries()) {
+    const image = images[i];
+    if (!image) continue;
+    // An image stored again after a project switch counts one reference, however many cards show it
+    const left = Math.max(0, image.refCount - uses.get(id)!) || await db.cards.where("imageId").equals(id).count();
+    if (left > 0) updates.push({ key: id, changes: { refCount: left } });
+    else unused.push(id);
+  }
+  await db.images.bulkUpdate(updates);
+  await db.images.bulkDelete(unused);
+}
+
+/** The references of cards to images. Card backs are not counted: only the user deletes them. */
+export function imageUsesOf(cards: readonly CardOption[]): Map<string, number> {
+  const uses = new Map<string, number>();
+  for (const { imageId, source } of cards) {
+    if (imageId && source !== ImageSource.Cardback) uses.set(imageId, (uses.get(imageId) ?? 0) + 1);
+  }
+  return uses;
+}
+
+/** Drops one reference to an image, and the image with its last one. */
+export async function removeImageRef(imageId: string, source?: ImageSource): Promise<void> {
+  if (!imageId || source === ImageSource.Cardback) return;
+
+  await db.transaction("rw", db.cards, db.images, () => dropImageRefs(new Map([[imageId, 1]])));
+}
+
+/**
+ * Adds cards. Their images' references must already be counted (addRemoteImage, addUploadLibraryImage).
+ * @param options.startOrder order of the first card; default: after every stored card
  */
 export async function addCards(
   cardsData: Array<
@@ -263,114 +271,105 @@ export async function addCards(
   >,
   options?: { startOrder?: number }
 ): Promise<CardOption[]> {
-  // Use explicit startOrder if provided, otherwise append after all existing cards
   const startOrder = options?.startOrder ?? ((await db.cards.orderBy("order").last())?.order ?? 0) + 10;
 
+  const projectGame = projectGameOf(useSettingsStore.getState());
   const newCards: CardOption[] = cardsData.map((cardData, i) => ({
     ...cardData,
+    game: cardData.game ?? gameOfSource(cardData.source, projectGame),
+    ...newCardBleed(cardData.imageId, cardData.hasBuiltInBleed, cardData.autoBleed),
     uuid: generateUUID(),
-    // Respect explicit order if provided, otherwise use sequential order
     order: cardData.order ?? (startOrder + i * 10),
   }));
 
   if (newCards.length > 0) {
-    await db.cards.bulkAdd(newCards);
+    await addToProjects(newCards);
+    void askToKeepStorage();
   }
   return newCards;
 }
 
 /**
- * Rebalances the 'order' property of cards within a given project to be sequential (10, 20, 30...).
- * This helps prevent floating point precision issues and keeps orders tidy.
- * @param projectId The ID of the project whose cards should be rebalanced.
+ * Stores new cards. A project can be deleted or replaced, even from another tab, while a list is still loading:
+ * its cards then go to the open project.
  */
+async function addToProjects(cards: CardOption[]): Promise<void> {
+  const inTheirs = [...new Set(cards.flatMap((card) => card.projectId ?? []))];
+  for (;;) {
+    const gone = await db.transaction("rw", db.cards, db.projects, async () => {
+      const there = new Set(await db.projects.where("id").anyOf(inTheirs).primaryKeys());
+      const open = useProjectStore.getState().currentProjectId;
+      const homeless = cards.filter((card) => card.projectId && !there.has(card.projectId));
+      if (homeless.length > 0 && open) {
+        // The project just deleted can still be the open one
+        if (await db.projects.where("id").equals(open).count() === 0) return open;
+        for (const card of homeless) card.projectId = open;
+      }
+      await db.cards.bulkAdd(cards);
+      return undefined;
+    });
+    if (!gone) return;
+    const opened = await openAnotherProject(gone);
+    if (!opened || opened.id === gone) throw new Error("There is no project to add the cards to.");
+  }
+}
+
+/** Renumbers a project's cards 10, 20, 30...: inserting between two cards halves the gap until floats run out of precision. */
 export async function rebalanceCardOrders(projectId?: string): Promise<void> {
   if (!projectId) return;
 
   await db.transaction("rw", db.cards, async () => {
-    // 1. Fetch all cards for the project
     const allCards = await db.cards.where('projectId').equals(projectId).toArray();
 
-    // 2. Identify "Slots" (Front Cards)
-    // We sort fronts by their current order to maintain relative topology.
-    // Back cards are effectively attached to these slots.
+    // A back always has exactly its front's order
     const fronts = allCards
       .filter(c => !c.linkedFrontId)
       .sort((a, b) => a.order - b.order);
 
     const updates: { key: string; changes: { order: number } }[] = [];
 
-    // 3. Assign sequential integers to Slots
     fronts.forEach((front, index) => {
       const newOrder = (index + 1) * 10;
 
-      // Update Front if needed
       if (Math.abs(front.order - newOrder) > 0.001) {
         updates.push({ key: front.uuid, changes: { order: newOrder } });
       }
 
-      // 4. Update Linked Back if exists
-      // We must ensure the back card gets the EXACT same order as the front
       if (front.linkedBackId) {
         const back = allCards.find(c => c.uuid === front.linkedBackId);
-        // Only update if back exists and order is different
-        // We implicitly fix any drift here by forcing back.order = newOrder
         if (back && Math.abs(back.order - newOrder) > 0.001) {
           updates.push({ key: back.uuid, changes: { order: newOrder } });
         }
       }
     });
 
-    // 5. Apply all updates atomically
     if (updates.length > 0) {
       await db.cards.bulkUpdate(updates);
     }
   });
 }
-/**
- * Deletes a card from the database and decrements the reference count of its image.
- * If the card has a linkedBackId, the back card will also be deleted (cascade).
- * If the card is a back (has linkedFrontId), the front's linkedBackId will be cleared.
- * @param uuid The UUID of the card to delete.
- */
+
+/** Deletes a card with its linked back and drops their image references. Deleting a back unlinks it from its front. */
 export async function deleteCard(uuid: string): Promise<void> {
   await db.transaction("rw", db.cards, db.images, db.cardbacks, async () => {
     const card = await db.cards.get(uuid);
     if (card) {
-      // If this is a front card with a linked back, cascade delete the back
-      if (card.linkedBackId) {
-        const backCard = await db.cards.get(card.linkedBackId);
-        if (backCard) {
-          await db.cards.delete(card.linkedBackId);
-          if (backCard.imageId) {
-            await _removeImageRef_transactional(backCard.imageId, backCard.source);
-          }
-        }
+      const backCard = card.linkedBackId ? await db.cards.get(card.linkedBackId) : undefined;
+      if (backCard) {
+        await db.cards.delete(backCard.uuid);
       }
 
-      // If this is a back card, clear the front's linkedBackId
       if (card.linkedFrontId) {
         await db.cards.update(card.linkedFrontId, { linkedBackId: undefined });
       }
 
       await db.cards.delete(uuid);
-      if (card.imageId) {
-        // Safely call the non-transactional helper from within the transaction.
-        await _removeImageRef_transactional(card.imageId, card.source);
-      }
+      await dropImageRefs(imageUsesOf(backCard ? [card, backCard] : [card]));
     }
   });
 }
 
-/**
- * Creates a back card linked to a front card.
- * Creates bidirectional links: front.linkedBackId -> back, back.linkedFrontId -> front
- * @param frontUuid The UUID of the front card to link to.
- * @param backImageId Optional image ID for the back card.
- * @param backName Name for the back card (e.g., DFC back face name).
- * @param options Additional options for the back card.
- * @returns The UUID of the newly created back card.
- */
+/** Creates a back card, links it with its front both ways and returns its uuid. */
 export async function createLinkedBackCard(
   frontUuid: string,
   backImageId: string | undefined,
@@ -390,31 +389,27 @@ export async function createLinkedBackCard(
       throw new Error(`Front card not found: ${frontUuid}`);
     }
 
-    // Create back card with link to front
-    // Back cards NEVER need Scryfall enrichment
     const isCardback = options?.usesDefaultCardback || (backImageId?.startsWith('cardback_'));
     const backCard: CardOption = {
       uuid: backUuid,
       name: backName,
-      order: frontCard.order, // Shared Slot Key: Same order as front
+      order: frontCard.order,
       isUserUpload: frontCard.isUserUpload,
       imageId: backImageId,
       linkedFrontId: frontUuid,
-      needsEnrichment: false,  // Back cards never need Scryfall metadata
-      hasBuiltInBleed: options?.hasBuiltInBleed,
+      needsEnrichment: false,  // backs carry no catalogue data
+      ...newCardBleed(backImageId, options?.hasBuiltInBleed),
       usesDefaultCardback: options?.usesDefaultCardback,
       overrides: options?.overrides,
       projectId: frontCard.projectId,
-      source: options?.source ?? (isCardback ? ImageSource.Cardback : frontCard.source),
+      game: gameOfCard(frontCard, projectGameOf(useSettingsStore.getState())),
+      source: options?.source ?? (isCardback ? ImageSource.Cardback : sourceOfCard(frontCard)),
     };
 
     await db.cards.add(backCard);
 
-    // Update front card with link to back
     await db.cards.update(frontUuid, { linkedBackId: backUuid });
 
-    // Only increment ref count for custom back images (not cardbacks)
-    // Cardbacks don't need ref counting - they're only deleted explicitly
     const source = options?.source ?? (options?.usesDefaultCardback ? ImageSource.Cardback : undefined);
     if (backImageId && source !== ImageSource.Cardback) {
       const image = await db.images.get(backImageId);
@@ -428,9 +423,8 @@ export async function createLinkedBackCard(
 }
 
 /**
- * Creates multiple linked back cards in a single transaction.
- * @param items Array of back card definitions.
- * @returns Array of new back card UUIDs.
+ * Gives many fronts their backs in one transaction; a front that already has a back gets that one updated.
+ * Returns the backs' uuids. Missing fronts are skipped, so the result can be shorter than `items`.
  */
 export async function createLinkedBackCardsBulk(
   items: Array<{
@@ -442,21 +436,20 @@ export async function createLinkedBackCardsBulk(
       usesDefaultCardback?: boolean;
       source?: ImageSource;
       overrides?: CardOverrides;
+      /** The printing shown on the back, when known */
+      printing?: Pick<CardOption, 'set' | 'number' | 'ref'>;
     };
   }>
 ): Promise<string[]> {
   const newUuids: string[] = [];
 
   await db.transaction("rw", db.cards, db.images, db.cardbacks, async () => {
-    // 1. Fetch all front cards 
     const frontUuids = items.map(i => i.frontUuid);
     const frontCards = await db.cards.bulkGet(frontUuids);
 
     const backCardsToAdd: CardOption[] = [];
     const frontUpdates: { key: string; changes: Partial<CardOption>; }[] = [];
-    // Only track ref counts for non-cardback images (cardbacks don't need ref counting)
     const imageRefIncrements = new Map<string, number>();
-    // Track existing backs that need updating (when front already has a linked back)
     const existingBackIdsToUpdate: Array<{
       backUuid: string;
       newImageId: string | undefined;
@@ -466,25 +459,25 @@ export async function createLinkedBackCardsBulk(
         usesDefaultCardback?: boolean;
         source?: ImageSource;
         overrides?: CardOverrides;
+        printing?: Pick<CardOption, 'set' | 'number' | 'ref'>;
       };
+      front: CardOption;
     }> = [];
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      // SAFETY: Dexie's bulkGet preserves order and returns undefined for missing items.
-      // Index alignment is guaranteed: frontCards[i] corresponds to items[i].frontUuid.
+      // bulkGet keeps the order and returns undefined for a missing card
       const front = frontCards[i];
 
-      if (!front) continue; // Front card was deleted before transaction started - skip gracefully
+      if (!front) continue;
 
-      // If front already has a linked back (e.g., from default cardback creation),
-      // update the existing back's imageId instead of creating a new one
       if (front.linkedBackId) {
         existingBackIdsToUpdate.push({
           backUuid: front.linkedBackId,
           newImageId: item.backImageId,
           newName: item.backName,
           options: item.options,
+          front,
         });
         newUuids.push(front.linkedBackId);
         continue;
@@ -493,7 +486,6 @@ export async function createLinkedBackCardsBulk(
       const backUuid = generateUUID();
       newUuids.push(backUuid);
 
-      // Prepare back card - back cards NEVER need Scryfall enrichment
       const isCardback = item.options?.usesDefaultCardback || (item.backImageId?.startsWith('cardback_'));
       backCardsToAdd.push({
         uuid: backUuid,
@@ -502,27 +494,26 @@ export async function createLinkedBackCardsBulk(
         isUserUpload: front.isUserUpload,
         imageId: item.backImageId,
         linkedFrontId: item.frontUuid,
-        needsEnrichment: false,  // Back cards never need Scryfall metadata
-        hasBuiltInBleed: item.options?.hasBuiltInBleed,
+        needsEnrichment: false,
+        ...newCardBleed(item.backImageId, item.options?.hasBuiltInBleed),
         usesDefaultCardback: item.options?.usesDefaultCardback,
         overrides: item.options?.overrides,
+        ...item.options?.printing,
         projectId: front.projectId,
-        source: item.options?.source ?? (isCardback ? ImageSource.Cardback : front.source),
+        game: gameOfCard(front, projectGameOf(useSettingsStore.getState())),
+        source: item.options?.source ?? (isCardback ? ImageSource.Cardback : sourceOfCard(front)),
       });
 
-      // Prepare front update
       frontUpdates.push({
         key: item.frontUuid,
         changes: { linkedBackId: backUuid }
       });
 
-      // Only tally ref counts for non-cardback images (cardbacks don't need ref counting)
       if (item.backImageId && !isCardback) {
         imageRefIncrements.set(item.backImageId, (imageRefIncrements.get(item.backImageId) || 0) + 1);
       }
     }
 
-    // 2. Perform bulk operations
     if (backCardsToAdd.length > 0) {
       await db.cards.bulkAdd(backCardsToAdd);
     }
@@ -531,78 +522,24 @@ export async function createLinkedBackCardsBulk(
       await db.cards.bulkUpdate(frontUpdates);
     }
 
-    // 3. Update image ref counts for NEW back cards using bulk operations
-    // Only for non-cardback images (cardbacks don't need ref counting)
-    if (imageRefIncrements.size > 0) {
-      const imageIds = Array.from(imageRefIncrements.keys());
-      const images = await db.images.bulkGet(imageIds);
-      const imageUpdates: { key: string; changes: { refCount: number } }[] = [];
+    await addImageRefs(imageRefIncrements);
 
-      for (let i = 0; i < imageIds.length; i++) {
-        const image = images[i];
-        if (image) {
-          const increment = imageRefIncrements.get(imageIds[i]) || 0;
-          imageUpdates.push({
-            key: imageIds[i],
-            changes: { refCount: image.refCount + increment },
-          });
-        }
-      }
-
-      if (imageUpdates.length > 0) {
-        await db.images.bulkUpdate(imageUpdates);
-      }
-    }
-
-    // 4. Update existing back cards (replace their imageId and properties) using bulk operations
     if (existingBackIdsToUpdate.length > 0) {
-      // Get all existing back cards at once
       const backUuids = existingBackIdsToUpdate.map(u => u.backUuid);
       const existingBacks = await db.cards.bulkGet(backUuids);
 
-      // Collect old image IDs to decrement and new image IDs to increment
-      // Only for non-cardback images (cardbacks don't need ref counting)
-      const oldImageIds = new Set<string>();
-      const newImageIds = new Set<string>();
-
-      for (let i = 0; i < existingBackIdsToUpdate.length; i++) {
-        const update = existingBackIdsToUpdate[i];
-        const existingBack = existingBacks[i];
-        // Only track non-cardback images
-        const isCardbackOld = existingBack?.source === ImageSource.Cardback;
-        const sourceNew = update.options?.source ?? (update.options?.usesDefaultCardback ? ImageSource.Cardback : undefined);
-        const isCardbackNew = sourceNew === ImageSource.Cardback;
-
-        if (existingBack?.imageId && existingBack.imageId !== update.newImageId && !isCardbackOld) {
-          oldImageIds.add(existingBack.imageId);
-        }
-        if (update.newImageId && !isCardbackNew) {
-          newImageIds.add(update.newImageId);
-        }
-      }
-
-      // Get all images at once
-      const allImageIds = [...Array.from(oldImageIds), ...Array.from(newImageIds)];
-      const allImages = await db.images.bulkGet(allImageIds);
-      const imageMap = new Map<string, typeof allImages[0]>();
-      for (let i = 0; i < allImageIds.length; i++) {
-        if (allImages[i]) {
-          imageMap.set(allImageIds[i], allImages[i]);
-        }
-      }
-
-      // Calculate ref count changes
       const imageRefDecrements = new Map<string, number>();
       const imageRefIncrements = new Map<string, number>();
 
       for (let i = 0; i < existingBackIdsToUpdate.length; i++) {
         const update = existingBackIdsToUpdate[i];
         const existingBack = existingBacks[i];
-        const isCardbackOld = existingBack?.source === ImageSource.Cardback;
+        const isCardbackOld = existingBack?.source === ImageSource.Cardback || existingBack?.imageId?.startsWith('cardback_');
         const sourceNew = update.options?.source ?? (update.options?.usesDefaultCardback ? ImageSource.Cardback : undefined);
         const isCardbackNew = sourceNew === ImageSource.Cardback;
 
-        if (existingBack?.imageId && existingBack.imageId !== update.newImageId && !isCardbackOld) {
+        if (existingBack?.imageId === update.newImageId && !isCardbackOld) continue;
+        if (existingBack?.imageId && !isCardbackOld) {
           imageRefDecrements.set(existingBack.imageId, (imageRefDecrements.get(existingBack.imageId) || 0) + 1);
         }
         if (update.newImageId && !isCardbackNew) {
@@ -610,76 +547,55 @@ export async function createLinkedBackCardsBulk(
         }
       }
 
-      // Prepare image updates
-      const imageUpdates: { key: string; changes: { refCount: number } }[] = [];
-
-      for (const [imageId, decrement] of imageRefDecrements.entries()) {
-        const image = imageMap.get(imageId);
-        if (image) {
-          const newRefCount = Math.max(0, image.refCount - decrement);
-          imageUpdates.push({ key: imageId, changes: { refCount: newRefCount } });
-        }
-      }
-
-      for (const [imageId, increment] of imageRefIncrements.entries()) {
-        const image = imageMap.get(imageId);
-        if (image) {
-          // Check if already in updates (from decrement)
-          const existing = imageUpdates.find(u => u.key === imageId);
-          if (existing) {
-            existing.changes.refCount += increment;
-          } else {
-            imageUpdates.push({ key: imageId, changes: { refCount: image.refCount + increment } });
-          }
-        }
-      }
-
-      // Prepare card updates
+      const projectGame = projectGameOf(useSettingsStore.getState());
+      const sourceOfNew = (update: (typeof existingBackIdsToUpdate)[number]): ImageSource | undefined =>
+        // An upload's id does not name a source: the front's is used
+        update.options?.source
+        ?? (update.options?.usesDefaultCardback || update.newImageId?.startsWith('cardback_') ? ImageSource.Cardback : undefined)
+        ?? ownerOfPicture(update.newImageId)?.source
+        ?? sourceOfCard(update.front);
       const cardUpdates = existingBackIdsToUpdate.map(update => ({
         key: update.backUuid,
         changes: {
           imageId: update.newImageId,
           name: update.newName,
           needsEnrichment: false,
-          hasBuiltInBleed: update.options?.hasBuiltInBleed,
+          ...bleedFieldsFor(update.newImageId, update.options?.hasBuiltInBleed),
           usesDefaultCardback: update.options?.usesDefaultCardback,
           overrides: update.options?.overrides,
-          source: update.options?.usesDefaultCardback ? ImageSource.Cardback : ImageSource.Scryfall, // Or MPC?
+          // Set even when undefined: the previous picture's printing must not stay
+          set: update.options?.printing?.set,
+          number: update.options?.printing?.number,
+          ref: update.options?.printing?.ref,
+          game: gameOfCard(update.front, projectGame),
+          source: sourceOfNew(update),
         },
       }));
 
-      // Perform bulk updates
       if (cardUpdates.length > 0) {
         await db.cards.bulkUpdate(cardUpdates);
       }
-      if (imageUpdates.length > 0) {
-        await db.images.bulkUpdate(imageUpdates);
-      }
+      await addImageRefs(imageRefIncrements);
+      await dropImageRefs(imageRefDecrements);
     }
   });
 
   return newUuids;
 }
 
-
-/**
- * Duplicates a card, creating a new card entry and incrementing the
- * reference count of the shared image. If the card has a linked back,
- * the back card is also duplicated with proper bidirectional links.
- * @param uuid The UUID of the card to duplicate.
- */
+/** Duplicates a card with its linked back, right after the original. */
 export async function duplicateCard(uuid: string): Promise<void> {
   await db.transaction("rw", db.cards, db.images, db.cardbacks, async () => {
     const cardToCopy = await db.cards.get(uuid);
     if (!cardToCopy) return;
 
-    // Get cards only from the same project
     const projectId = cardToCopy.projectId;
     const allCards = projectId
       ? await db.cards.where('projectId').equals(projectId).sortBy('order')
       : await db.cards.orderBy("order").toArray();
-    const currentIndex = allCards.findIndex((c) => c.uuid === uuid);
-    const nextCard = allCards[currentIndex + 1];
+    // The card's own back has the same order and can come right after it
+    const others = allCards.filter((c) => c.uuid !== cardToCopy.linkedBackId);
+    const nextCard = others[others.findIndex((c) => c.uuid === uuid) + 1];
 
     let newOrder: number;
     if (nextCard) {
@@ -688,35 +604,37 @@ export async function duplicateCard(uuid: string): Promise<void> {
       newOrder = cardToCopy.order + 1;
     }
 
-    // Re-balance if we lose floating point precision
+    // No float is left between the two orders: renumber
     if (newOrder === cardToCopy.order || newOrder === nextCard?.order) {
-      const rebalanced = allCards.map((c, i) => ({ ...c, order: i + 1 }));
-      await db.cards.bulkPut(rebalanced);
-      // After rebalancing, the new order is simply the next integer
-      newOrder = currentIndex + 2;
+      const fronts = allCards.filter((c) => !c.linkedFrontId);
+      const orders = new Map(fronts.map((c, i) => [c.uuid, (i + 1) * 10]));
+      await db.cards.bulkUpdate(allCards.flatMap((c) => {
+        const order = orders.get(c.linkedFrontId ?? c.uuid);
+        return order === undefined ? [] : [{ key: c.uuid, changes: { order } }];
+      }));
+      newOrder = (orders.get(cardToCopy.linkedFrontId ?? uuid) ?? cardToCopy.order) + 5;
     }
 
     const newFrontUuid = generateUUID();
     let newBackUuid: string | undefined;
+    // Some stored cards record no game; the copies always do
+    const projectGame = projectGameOf(useSettingsStore.getState());
 
-    // If the card has a linked back, duplicate it too
     if (cardToCopy.linkedBackId) {
       const backCard = await db.cards.get(cardToCopy.linkedBackId);
       if (backCard) {
         newBackUuid = generateUUID();
 
-        // Create duplicated back card with link to new front
         const newBackCard: CardOption = {
           ...backCard,
+          ...explicitGameOf(backCard, projectGame, cardToCopy),
           uuid: newBackUuid,
-          order: newOrder, // Shared Slot Key: Same order as front
+          order: newOrder,
           linkedFrontId: newFrontUuid,
           linkedBackId: undefined,
         };
         await db.cards.add(newBackCard);
 
-        // Increment back image ref count if it has a non-cardback image
-        // Cardbacks don't need ref counting
         if (backCard.imageId && backCard.source !== ImageSource.Cardback) {
           const backImage = await db.images.get(backCard.imageId);
           if (backImage) {
@@ -728,13 +646,13 @@ export async function duplicateCard(uuid: string): Promise<void> {
       }
     }
 
-    // Create duplicated front card with link to new back (if any)
     const newCard: CardOption = {
       ...cardToCopy,
+      ...explicitGameOf(cardToCopy, projectGame),
       uuid: newFrontUuid,
       order: newOrder,
       linkedBackId: newBackUuid,
-      linkedFrontId: undefined, // Front cards shouldn't have linkedFrontId
+      linkedFrontId: undefined,
     };
 
     await db.cards.add(newCard);
@@ -751,16 +669,10 @@ export async function duplicateCard(uuid: string): Promise<void> {
 }
 
 /**
- * Changes the artwork for one or more cards, handling all reference counting
- * and "apply to all" logic atomically.
- * @param oldImageId The previous image ID.
- * @param newImageId The new image ID.
- * @param cardToUpdate The primary card being updated.
- * @param applyToAll If true, all cards using oldImageId will be updated.
- * @param newName Optional new name for the card.
- * @param newImageUrls Optional new image URLs array.
- * @param cardMetadata Optional metadata to update (set, number, colors, etc.)
- * @param hasBuiltInBleed Optional override for hasBuiltInBleed flag (e.g., for cardbacks with bleed).
+ * Changes the picture of one or more cards and counts the image references, in one transaction.
+ * Returns the uuids of the cards written.
+ * @param applyToAll change every card with the same name in the card's project
+ * @param stillWanted called with each card as stored, inside the transaction; false leaves the card unchanged
  */
 export async function changeCardArtwork(
   oldImageId: string | undefined,
@@ -769,35 +681,27 @@ export async function changeCardArtwork(
   applyToAll: boolean,
   newName?: string,
   newImageUrls?: string[],
-  cardMetadata?: Partial<Pick<CardOption, 'set' | 'number' | 'colors' | 'cmc' | 'type_line' | 'rarity' | 'mana_cost' | 'lang' | 'token_parts' | 'needs_token' | 'isToken'>>,
+  cardMetadata?: Partial<Pick<CardOption, 'set' | 'number' | 'colors' | 'cmc' | 'type_line' | 'rarity' | 'mana_cost' | 'lang' | 'token_parts' | 'needs_token' | 'isToken' | 'ref' | 'variant' | 'attributes' | 'needsEnrichment' | 'usesDefaultCardback'>>,
   hasBuiltInBleed?: boolean,
   overrides?: Partial<CardOption['overrides']>,
-  newImageSource?: ImageSource
-): Promise<void> {
-  await db.transaction("rw", db.cards, db.images, db.cardbacks, db.user_images, async () => {
+  newImageSource?: ImageSource,
+  stillWanted?: (card: CardOption) => boolean
+): Promise<string[]> {
+  return db.transaction("rw", db.cards, db.images, db.cardbacks, db.user_images, async () => {
     if (oldImageId === newImageId && !newName && !newImageUrls && !cardMetadata) {
-      return;
+      return [];
     }
 
-    // Determine which cards to update
-    const cardsToUpdate = applyToAll
-      ? await db.cards.where("name").equals(cardToUpdate.name).toArray()
-      : [cardToUpdate];
+    // Read again: the caller's copy can be out of date
+    const cardsToUpdate = (applyToAll
+      ? await db.cards.where("name").equals(cardToUpdate.name).filter((card) => card.projectId === cardToUpdate.projectId).toArray()
+      : [(await db.cards.get(cardToUpdate.uuid)) ?? cardToUpdate]
+    ).filter((card) => stillWanted?.(card) ?? true);
 
-    if (cardsToUpdate.length === 0) return;
+    if (cardsToUpdate.length === 0) return [];
 
-    // 1. Tally the old image IDs and the counts to be decremented
-    const oldImageIdCounts = new Map<string, number>();
-    for (const card of cardsToUpdate) {
-      if (card.imageId) {
-        oldImageIdCounts.set(
-          card.imageId,
-          (oldImageIdCounts.get(card.imageId) || 0) + 1
-        );
-      }
-    }
+    const cardsWithNewPicture = cardsToUpdate.filter((card) => card.imageId !== newImageId);
 
-    // Determine if new image is custom upload by looking at existing user image with same ID
     let newImageIsUploadLibrary = false;
     if (newImageId) {
       const userImg = await db.user_images.get(newImageId);
@@ -805,42 +709,55 @@ export async function changeCardArtwork(
     }
 
     const isCardback = newImageId?.startsWith('cardback_') || newImageSource === ImageSource.Cardback;
+    const newSource: ImageSource = newImageSource
+      || (isCardback ? ImageSource.Cardback
+        : newImageIsUploadLibrary ? ImageSource.UploadLibrary
+          : ownerOfPicture(newImageId)?.source ?? ImageSource.Scryfall);
+    const projectGame = projectGameOf(useSettingsStore.getState());
     const changes: Partial<CardOption> = {
       imageId: newImageId,
       isUserUpload: newImageIsUploadLibrary,
-      hasBuiltInBleed: hasBuiltInBleed ?? false,
+      ...bleedFieldsFor(newImageId, hasBuiltInBleed ?? false),
       needsEnrichment: false,
       enrichmentRetryCount: undefined,
       enrichmentNextRetryAt: undefined,
-      source: newImageSource || (isCardback ? ImageSource.Cardback : (newImageIsUploadLibrary ? ImageSource.UploadLibrary : (extractMpcIdentifierFromImageId(newImageId) ? ImageSource.MPC : ImageSource.Scryfall))),
+      lookupError: undefined,
+      awaitsChoice: undefined,
+      source: newSource,
     };
     if (newName) {
       changes.name = newName;
     }
-    // Apply metadata updates (set, number, colors, etc.)
     if (cardMetadata) {
       Object.assign(changes, cardMetadata);
     }
-    // Apply overrides updates
     if (overrides) {
       changes.overrides = { ...cardToUpdate.overrides, ...overrides };
     }
 
+    // A picture from a game's source moves the card to that game; any other leaves its game.
+    // A stored back without a game takes its front's.
+    const frontIds = cardsToUpdate.filter((c) => c.game === undefined && c.linkedFrontId).map((c) => c.linkedFrontId!);
+    const fronts = new Map<string, CardOption>();
+    for (const front of await db.cards.bulkGet(frontIds)) {
+      if (front) fronts.set(front.uuid, front);
+    }
     await db.cards.bulkUpdate(
       cardsToUpdate.map((c) => ({
         key: c.uuid,
-        changes,
+        changes: {
+          ...changes,
+          game: gameOfSource(newSource, gameOfCard(c, projectGame, c.linkedFrontId ? fronts.get(c.linkedFrontId) : undefined)),
+        },
       }))
     );
 
-    // 3. Handle new image ref counting
-    // Skip ref counting for cardbacks - they're in db.cardbacks and don't need ref counting
-    const newIsCardback = newImageSource === ImageSource.Cardback || (newImageId && newImageId.startsWith('cardback_')); // Fallback for manual uploads/inferred
+    const newIsCardback = newImageSource === ImageSource.Cardback || (newImageId && newImageId.startsWith('cardback_'));
     if (!newIsCardback) {
       const newImage = await db.images.get(newImageId);
       if (newImage) {
         const updates: Partial<import("../db").Image> = {
-          refCount: newImage.refCount + cardsToUpdate.length,
+          refCount: newImage.refCount + cardsWithNewPicture.length,
         };
         if (newImageUrls && newImageUrls.length > 0) {
           updates.imageUrls = newImageUrls;
@@ -882,102 +799,34 @@ export async function changeCardArtwork(
             sourceUrl: sourceUrl,
             imageUrls: imageUrls,
             refCount: cardsToUpdate.length,
-            source: newImageSource !== undefined ? newImageSource : (isMpcImage ? ImageSource.MPC : undefined),
+            source: newSource,
           });
         }
       }
     } else {
-        // It's a cardback. Ensure it exists in db.images with correct metadata
+        // A card back in use needs a record in db.images too
         const newImage = await db.images.get(newImageId);
         if (!newImage) {
             const cb = await db.cardbacks.get(newImageId);
             if (cb) {
                 await db.images.add({
-                    ...cb, // Inherit everything from the original library record (displayBlob, bleed widths, etc)
+                    ...cb,
                     id: newImageId,
-                    refCount: 1, // Cardbacks don't strictly need this but good for consistency
+                    refCount: 1,
                     source: ImageSource.Cardback,
                 });
             }
         }
     }
 
-    // 4. Decrement the old images' refCounts, only if the image is actually changing
-    // Skip cardbacks - they're in db.cardbacks and don't need ref counting
-    if (oldImageId !== newImageId) {
-      // Build a map of which image IDs were cardbacks
-      const imageIdToSource = new Map<string, ImageSource | undefined>();
-      for (const card of cardsToUpdate) {
-        if (card.imageId) imageIdToSource.set(card.imageId, card.source);
-      }
-
-      // Filter out cardback IDs and collect image IDs to check
-      const imageIdsToCheck = Array.from(oldImageIdCounts.keys()).filter(id => {
-        const source = imageIdToSource.get(id);
-        return source !== ImageSource.Cardback && !id.startsWith('cardback_');
-      });
-
-      if (imageIdsToCheck.length > 0) {
-        // Bulk fetch all old images at once instead of sequential awaits
-        const oldImages = await db.images.bulkGet(imageIdsToCheck);
-
-        const imageUpdates: { key: string; changes: { refCount: number } }[] = [];
-        const imagesToDelete: string[] = [];
-
-        for (let i = 0; i < imageIdsToCheck.length; i++) {
-          const id = imageIdsToCheck[i];
-          const oldImage = oldImages[i];
-          if (oldImage) {
-            const count = oldImageIdCounts.get(id) || 0;
-            const newRefCount = oldImage.refCount - count;
-            if (newRefCount > 0) {
-              imageUpdates.push({ key: id, changes: { refCount: newRefCount } });
-            } else {
-              imagesToDelete.push(id);
-            }
-          }
-        }
-
-        // Bulk update and delete
-        if (imageUpdates.length > 0) {
-          await db.images.bulkUpdate(imageUpdates);
-        }
-        if (imagesToDelete.length > 0) {
-          await db.images.bulkDelete(imagesToDelete);
-        }
-      }
-    }
+    await dropImageRefs(imageUsesOf(cardsWithNewPicture.filter((card) => !card.imageId?.startsWith('cardback_'))));
+    return cardsToUpdate.map((card) => card.uuid);
   });
-}
-
-
-/**
- * Helper to safely increment/decrement image reference counts.
- * Handles restoring images if they were deleted and are being re-added (undo delete),
- * and deleting images if their refCount drops to 0.
- */
-export async function modifyImageRefCount(imageId: string, delta: number, restoreData?: Image) {
-  const image = await db.images.get(imageId);
-  if (image) {
-    const newRefCount = (image.refCount || 0) + delta;
-    if (newRefCount <= 0) {
-      await db.images.delete(imageId);
-    } else {
-      await db.images.update(imageId, { refCount: newRefCount });
-    }
-  } else if (delta > 0 && restoreData) {
-    // Image was deleted, restore it
-    await db.images.add({ ...restoreData, refCount: delta });
-  }
 }
 
 import { sortManual } from "./sortAndFilterUtils";
 
-/**
- * Sorts cards based on the Shared Slot Key logic:
- * 1. Primary: 'order' (ascending)
- * 2. Secondary: Front cards come before their linked Back cards.
- */
+/** By `order`, each front before its back (they share the same order). */
 export function sortCards(cards: CardOption[]): CardOption[] {
   return sortManual(cards);
 }

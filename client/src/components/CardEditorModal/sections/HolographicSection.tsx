@@ -1,7 +1,3 @@
-/**
- * HolographicSection - Holographic effect controls
- */
-
 import { memo } from 'react';
 import { StyledSlider } from '../../common/StyledSlider';
 import type { SectionProps } from './index';
@@ -13,7 +9,6 @@ export const HolographicSection = memo(function HolographicSection({
 }: SectionProps) {
     return (
         <>
-            {/* Effect Type Dropdown */}
             <div className="mb-3">
                 <label className="block text-xs text-gray-700 dark:text-gray-200 font-medium mb-1 select-none">Effect Type</label>
                 <select
@@ -27,7 +22,6 @@ export const HolographicSection = memo(function HolographicSection({
                     <option value="stars">Stars</option>
                 </select>
             </div>
-            {/* Size slider (for stars and glitter effects) */}
             {(params.holoEffect === 'stars' || params.holoEffect === 'glitter') && (
                 <StyledSlider
                     label={params.holoEffect === 'stars' ? 'Star Size' : 'Glitter Size'}
@@ -40,7 +34,6 @@ export const HolographicSection = memo(function HolographicSection({
                     defaultValue={defaultParams.holoStarSize}
                 />
             )}
-            {/* Amount / Probability slider */}
             {(params.holoEffect === 'stars' || params.holoEffect === 'glitter') && (
                 <StyledSlider
                     label="Amount"
@@ -53,7 +46,6 @@ export const HolographicSection = memo(function HolographicSection({
                     defaultValue={defaultParams.holoProbability}
                 />
             )}
-            {/* Position Variety / Shift Position */}
             {(params.holoEffect === 'stars' || params.holoEffect === 'glitter') && (
                 <StyledSlider
                     label="Shift Position"
@@ -66,7 +58,6 @@ export const HolographicSection = memo(function HolographicSection({
                     defaultValue={defaultParams.holoStarVariety}
                 />
             )}
-            {/* Blur slider (glitter only) */}
             {params.holoEffect === 'glitter' && (
                 <StyledSlider
                     label="Blur"
@@ -91,7 +82,6 @@ export const HolographicSection = memo(function HolographicSection({
                         displayValue={`${params.holoStrength}%`}
                         defaultValue={defaultParams.holoStrength}
                     />
-                    {/* Area Mode */}
                     <div className="mb-2">
                         <label className="block text-xs text-gray-700 dark:text-gray-200 font-medium mb-1 select-none">Apply To</label>
                         <select
@@ -103,7 +93,6 @@ export const HolographicSection = memo(function HolographicSection({
                             <option value="bright">Bright Areas Only</option>
                         </select>
                     </div>
-                    {/* Brightness Threshold (only for bright areas mode) */}
                     {params.holoAreaMode === 'bright' && (
                         <StyledSlider
                             label="Brightness Threshold"
@@ -116,7 +105,6 @@ export const HolographicSection = memo(function HolographicSection({
                             defaultValue={defaultParams.holoAreaThreshold}
                         />
                     )}
-                    {/* Animation Mode */}
                     <div className="mb-2">
                         <label className="block text-xs text-gray-700 dark:text-gray-200 font-medium mb-1 select-none">Animation</label>
                         <select
@@ -133,7 +121,6 @@ export const HolographicSection = memo(function HolographicSection({
                             )}
                         </select>
                     </div>
-                    {/* Animation Speed (only for auto animations) */}
                     {params.holoAnimation !== 'none' && (
                         <StyledSlider
                             label="Speed"
@@ -146,7 +133,6 @@ export const HolographicSection = memo(function HolographicSection({
                             defaultValue={defaultParams.holoSpeed}
                         />
                     )}
-                    {/* Sweep Band Width (only for sweep animation) */}
                     {params.holoAnimation === 'sweep' && (
                         <StyledSlider
                             label="Band Width"
@@ -159,7 +145,6 @@ export const HolographicSection = memo(function HolographicSection({
                             defaultValue={defaultParams.holoSweepWidth}
                         />
                     )}
-                    {/* Export Mode */}
                     <div className="mb-2">
                         <label className="block text-xs text-gray-700 dark:text-gray-200 font-medium mb-1 select-none">Export Mode</label>
                         <select

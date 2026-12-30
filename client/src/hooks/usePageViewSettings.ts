@@ -3,6 +3,9 @@ import { useShallow } from "zustand/react/shallow";
 import { useSettingsStore } from "../store/settings";
 import { useUserPreferencesStore } from "../store/userPreferences";
 import type { SourceTypeSettings } from "../helpers/layout";
+import { chosenOfGame, sortInUse } from "../helpers/sortAndFilterUtils";
+import { gameModule } from "@/games/registry";
+import { projectGameOf } from "@/games/legacy";
 import { CONSTANTS } from "@/constants/commonConstants";
 
 export function usePageViewSettings() {
@@ -24,6 +27,8 @@ export function usePageViewSettings() {
             filterColors: state.filterColors,
             filterTypes: state.filterTypes,
             filterCategories: state.filterCategories,
+            filterByFacet: state.filterByFacet,
+            projectGame: projectGameOf(state),
             cardPositionX: state.cardPositionX,
             cardPositionY: state.cardPositionY,
             withBleedTargetMode: state.withBleedTargetMode,
@@ -61,9 +66,10 @@ export function usePageViewSettings() {
         filterColors,
         filterTypes,
         filterCategories,
+        filterByFacet,
+        projectGame,
     } = settings;
 
-    // Build source settings object for computeCardLayouts
     const sourceSettings: SourceTypeSettings = useMemo(() => ({
         withBleedTargetMode,
         withBleedTargetAmount,
@@ -75,8 +81,10 @@ export function usePageViewSettings() {
         ? (bleedEdgeUnit === 'in' ? bleedEdgeWidth * CONSTANTS.MM_PER_IN : bleedEdgeWidth)
         : 0;
 
+    const game = gameModule(projectGame);
     const dndDisabled =
-        sortBy !== "manual" || filterManaCost.length > 0 || filterColors.length > 0 || filterTypes.length > 0 || filterCategories.length > 0;
+        sortInUse(game, sortBy) !== "manual" || filterManaCost.length > 0 || filterColors.length > 0 || filterTypes.length > 0 || filterCategories.length > 0
+        || chosenOfGame(game, filterByFacet).length > 0;
 
     const {
         setIsSettingsPanelCollapsed,
@@ -88,7 +96,6 @@ export function usePageViewSettings() {
     return {
         ...settings,
         ...userPrefs,
-        // Expose setters
         setIsSettingsPanelCollapsed,
         setSettingsPanelWidth,
         setIsUploadPanelCollapsed,

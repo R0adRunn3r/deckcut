@@ -1,5 +1,7 @@
 import { generateUUID } from "./uuid";
 
+import { db } from '@/db';
+import { usePictureFailures } from '@/store/pictureFailures';
 import { ImageSource } from '@/types';
 
 export type ImportType = 'archidekt' | 'moxfield' | typeof ImageSource.Scryfall | typeof ImageSource.MPC | 'unknown';
@@ -7,6 +9,8 @@ export type ImportType = 'archidekt' | 'moxfield' | typeof ImageSource.Scryfall 
 export interface ImportSessionConfig {
     totalCards?: number;
     cardUuids?: string[];
+    /** Card uuid to image id: a picture's outcome counts for every card that has it */
+    pictures?: ReadonlyMap<string, string>;
     importType: ImportType;
     awaitEnrichment?: boolean;
 }
@@ -63,6 +67,16 @@ export class ImportSession {
         }
     }
 
+    /** The card and those with the same picture: a picture is prepared once, for one of its cards */
+    cardsOf(uuid: string, imageId?: string): string[] {
+        const shown = imageId ?? this.config.pictures?.get(uuid);
+        return [...this.cardUuids].filter((one) => one === uuid || (shown !== undefined && this.config.pictures?.get(one) === shown));
+    }
+
+    isPending(uuid: string): boolean {
+        return this.cardUuids.has(uuid) && !this.processedUuids.has(uuid) && !this.failedUuids.has(uuid);
+    }
+
     markProcessed(uuid: string, fromPersistentCache: boolean) {
         if (this.isFinished) return;
         if (!this.cardUuids.has(uuid)) {
@@ -70,6 +84,7 @@ export class ImportSession {
             return;
         }
         if (!this.processedUuids.has(uuid)) {
+            this.failedUuids.delete(uuid); // A retry succeeded
             this.processedUuids.add(uuid);
             (fromPersistentCache ? this.persistentCacheHitUuids : this.networkFetchUuids).add(uuid);
         }
@@ -82,7 +97,7 @@ export class ImportSession {
             this.earlyFailed.add(uuid);
             return;
         }
-        if (!this.failedUuids.has(uuid)) {
+        if (!this.processedUuids.has(uuid)) {
             this.failedUuids.add(uuid);
         }
         this.tryAutoFinish();
@@ -187,8 +202,8 @@ export class ImportSession {
     }
 }
 
-// Global session state
 let currentSession: ImportSession | null = null;
+// Outcomes of cards that no session has yet
 const globalEarlyProcessed = new Map<string, boolean>();
 const globalEarlyFailed = new Set<string>();
 
@@ -196,17 +211,38 @@ export function createImportSession(config: ImportSessionConfig): ImportSession 
     currentSession?.forceFinish();
     currentSession = new ImportSession(config);
 
-    // Transfer buffered results
     for (const uuid of config.cardUuids ?? []) {
         if (globalEarlyProcessed.has(uuid)) {
-            currentSession.markProcessed(uuid, globalEarlyProcessed.get(uuid)!);
+            markCardProcessed(uuid, globalEarlyProcessed.get(uuid)!);
             globalEarlyProcessed.delete(uuid);
         } else if (globalEarlyFailed.has(uuid)) {
-            currentSession.markFailed(uuid);
+            markCardFailed(uuid);
             globalEarlyFailed.delete(uuid);
         }
     }
     return currentSession;
+}
+
+/**
+ * Starts a session for the cards an import has added. Pictures are prepared while the import still
+ * runs, so those already ready or failed are counted first.
+ */
+export async function trackImport(cardUuids: string[], importType: ImportType): Promise<void> {
+    const cards = (await db.cards.bulkGet(cardUuids)).filter((card) => card !== undefined);
+    if (cards.length === 0) return;
+    const pictures = new Map(cards.flatMap(({ uuid, imageId }) => (imageId ? [[uuid, imageId] as const] : [])));
+    const session = createImportSession({ totalCards: cards.length, cardUuids: cards.map(({ uuid }) => uuid), pictures, importType });
+    session.markFetchComplete();
+
+    const ready = new Set<string>();
+    await db.images.where("id").anyOf([...new Set(pictures.values())]).each((image) => { if (image.displayBlob) ready.add(image.id); });
+    const { failed } = usePictureFailures.getState();
+    for (const { uuid } of cards) {
+        if (!session.isPending(uuid)) continue;
+        const imageId = pictures.get(uuid);
+        if (!imageId || failed.has(imageId)) session.markFailed(uuid);
+        else if (ready.has(imageId)) session.markProcessed(uuid, true);
+    }
 }
 
 export function getCurrentSession(): ImportSession | null {
@@ -223,18 +259,15 @@ export function hasActiveSession(): boolean {
     return currentSession !== null && !currentSession.isComplete;
 }
 
-export function markCardProcessed(uuid: string, fromPersistentCache: boolean): void {
-    if (currentSession) {
-        currentSession.markProcessed(uuid, fromPersistentCache);
-    } else {
-        globalEarlyProcessed.set(uuid, fromPersistentCache);
-    }
+export function markCardProcessed(uuid: string, fromPersistentCache: boolean, imageId?: string): void {
+    const cards = currentSession?.cardsOf(uuid, imageId) ?? [];
+    for (const one of cards) currentSession?.markProcessed(one, fromPersistentCache);
+    // Kept for the import that is adding the card
+    if (!cards.includes(uuid)) globalEarlyProcessed.set(uuid, fromPersistentCache);
 }
 
-export function markCardFailed(uuid: string): void {
-    if (currentSession) {
-        currentSession.markFailed(uuid);
-    } else {
-        globalEarlyFailed.add(uuid);
-    }
+export function markCardFailed(uuid: string, imageId?: string): void {
+    const cards = currentSession?.cardsOf(uuid, imageId) ?? [];
+    for (const one of cards) currentSession?.markFailed(one);
+    if (!cards.includes(uuid)) globalEarlyFailed.add(uuid);
 }

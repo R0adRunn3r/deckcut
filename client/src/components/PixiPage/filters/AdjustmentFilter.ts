@@ -1,8 +1,4 @@
-/**
- * AdjustmentFilter - PixiJS custom filter for brightness, contrast, saturation, sharpness
- * 
- * Ports the adjustment shader from CardCanvas/shaders.ts to PixiJS filter format.
- */
+/** All the image adjustments and effects except darkening, as one PixiJS filter. */
 
 import { Filter, GlProgram } from 'pixi.js';
 
@@ -61,27 +57,20 @@ export class AdjustmentFilter extends Filter {
                     uVignetteAmount: { value: 0, type: 'f32' },
                     uVignetteSize: { value: 0.8, type: 'f32' },
                     uVignetteFeather: { value: 0.5, type: 'f32' },
-                    // Color tint
                     uTintColor: { value: new Float32Array([1, 1, 1]), type: 'vec3<f32>' },
                     uTintAmount: { value: 0, type: 'f32' },
-                    // RGB balance
                     uRedBalance: { value: 0, type: 'f32' },
                     uGreenBalance: { value: 0, type: 'f32' },
                     uBlueBalance: { value: 0, type: 'f32' },
-                    // CMYK balance
                     uCyanBalance: { value: 0, type: 'f32' },
                     uMagentaBalance: { value: 0, type: 'f32' },
                     uYellowBalance: { value: 0, type: 'f32' },
                     uBlackBalance: { value: 0, type: 'f32' },
-                    // Color Balance (Shadows/Midtones/Highlights)
                     uShadowsIntensity: { value: 0, type: 'f32' },
                     uMidtonesIntensity: { value: 0, type: 'f32' },
                     uHighlightsIntensity: { value: 0, type: 'f32' },
-                    // Noise Reduction
                     uNoiseReduction: { value: 0, type: 'f32' },
-                    // Preview Modes
                     uCmykPreview: { value: 0, type: 'f32' },
-                    // Holographic Effect
                     uHoloEffect: { value: 0, type: 'f32' },
                     uHoloStrength: { value: 50, type: 'f32' },
                     uHoloAreaMode: { value: 0, type: 'f32' },
@@ -92,15 +81,12 @@ export class AdjustmentFilter extends Filter {
                     uHoloStarVariety: { value: 50, type: 'f32' },
                     uHoloBlur: { value: 10, type: 'f32' },
                     uHoloProbability: { value: 20, type: 'f32' },
-                    // Holo UV correction (for when filter runs on clipped visible area)
                     uHoloUvOffset: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
                     uHoloUvScale: { value: new Float32Array([1, 1]), type: 'vec2<f32>' },
-                    // Color Replace
                     uColorReplaceEnabled: { value: 0, type: 'f32' },
                     uColorReplaceSource: { value: new Float32Array([1, 0, 0]), type: 'vec3<f32>' },
                     uColorReplaceTarget: { value: new Float32Array([0, 1, 0]), type: 'vec3<f32>' },
                     uColorReplaceThreshold: { value: 30, type: 'f32' },
-                    // Gamma
                     uGamma: { value: 1.0, type: 'f32' },
                 },
             },
@@ -186,7 +172,7 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uVignetteFeather = value;
     }
 
-    // Color tint - accepts hex color string like '#ff0000'
+    /** '#rrggbb' */
     get tintColor(): string {
         const rgb = this.resources.adjustUniforms.uniforms.uTintColor;
         const r = Math.round(rgb[0] * 255);
@@ -195,7 +181,6 @@ export class AdjustmentFilter extends Filter {
         return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
     }
     set tintColor(value: string) {
-        // Parse hex color string
         const hex = value.replace('#', '');
         const r = parseInt(hex.substring(0, 2), 16) / 255;
         const g = parseInt(hex.substring(2, 4), 16) / 255;
@@ -212,7 +197,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uTintAmount = value;
     }
 
-    // RGB balance
     get redBalance(): number {
         return this.resources.adjustUniforms.uniforms.uRedBalance;
     }
@@ -234,7 +218,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uBlueBalance = value;
     }
 
-    // CMYK balance
     get cyanBalance(): number {
         return this.resources.adjustUniforms.uniforms.uCyanBalance;
     }
@@ -263,7 +246,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uBlackBalance = value;
     }
 
-    // Color Balance (Shadows/Midtones/Highlights)
     get shadowsIntensity(): number {
         return this.resources.adjustUniforms.uniforms.uShadowsIntensity;
     }
@@ -285,7 +267,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uHighlightsIntensity = value;
     }
 
-    // Noise Reduction
     get noiseReduction(): number {
         return this.resources.adjustUniforms.uniforms.uNoiseReduction;
     }
@@ -293,7 +274,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uNoiseReduction = value;
     }
 
-    // Preview Modes
     get cmykPreview(): boolean {
         return this.resources.adjustUniforms.uniforms.uCmykPreview > 0;
     }
@@ -301,7 +281,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uCmykPreview = value ? 1 : 0;
     }
 
-    // Holographic Effect
     get holoEffect(): 'none' | 'rainbow' | 'glitter' | 'stars' {
         const v = this.resources.adjustUniforms.uniforms.uHoloEffect;
         if (v >= 3) return 'stars';
@@ -374,7 +353,7 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uHoloProbability = value;
     }
 
-    // Holo UV correction - for compensating when filter operates on clipped sprite
+    /** With holoUvScale, the part of the card the filter frame shows (it is clipped to the screen); whole card: [0, 0], [1, 1] */
     get holoUvOffset(): [number, number] {
         const val = this.resources.adjustUniforms.uniforms.uHoloUvOffset;
         return [val[0], val[1]];
@@ -393,7 +372,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uHoloUvScale[1] = value[1];
     }
 
-    // Color Replace
     get colorReplaceEnabled(): boolean {
         return this.resources.adjustUniforms.uniforms.uColorReplaceEnabled > 0;
     }
@@ -436,7 +414,6 @@ export class AdjustmentFilter extends Filter {
         this.resources.adjustUniforms.uniforms.uColorReplaceThreshold = value;
     }
 
-    // Gamma
     get gamma(): number {
         return this.resources.adjustUniforms.uniforms.uGamma;
     }

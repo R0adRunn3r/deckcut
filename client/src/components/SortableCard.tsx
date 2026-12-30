@@ -7,7 +7,7 @@ import { useArtworkModalStore } from "../store";
 import { useSelectionStore } from "../store/selection";
 import type { CardOption } from "../../../shared/types";
 import { Check, RefreshCw } from "lucide-react";
-import { CONSTANTS } from "@/constants/commonConstants";
+import { useSettingsStore } from "../store/settings";
 
 type SortableCardProps = {
   card: CardOption;
@@ -29,11 +29,7 @@ type SortableCardProps = {
   dropped?: boolean;
 };
 
-/**
- * CardView - Transparent overlay for card interactions.
- * All rendering is handled by PixiJS canvas underneath.
- * This component only provides interactive controls (selection, drag, flip).
- */
+/** Transparent layer with a card's controls (selection, drag, flip); the PixiJS canvas below draws the card. */
 export const CardView = memo(function CardView({
   card,
   globalIndex,
@@ -56,7 +52,6 @@ export const CardView = memo(function CardView({
 }) {
   const openArtworkModal = useArtworkModalStore((state) => state.openModal);
 
-  // Multi-select state
   const isSelected = useSelectionStore((state) => state.selectedCards.has(card.uuid));
   const toggleSelection = useSelectionStore((state) => state.toggleSelection);
   const hasAnySelection = useSelectionStore((state) => state.selectedCards.size > 0);
@@ -68,7 +63,6 @@ export const CardView = memo(function CardView({
   const handleCardClick = (e: React.MouseEvent) => {
     if (isOverlay) return;
 
-    // Shift+click for range selection
     if (e.shiftKey && onRangeSelect) {
       e.preventDefault();
       e.stopPropagation();
@@ -76,7 +70,6 @@ export const CardView = memo(function CardView({
       return;
     }
 
-    // Ctrl/Cmd+click for multi-select
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -128,16 +121,12 @@ export const CardView = memo(function CardView({
         }
       }}
     >
-      {/* Transparent interaction layer - PixiJS renders underneath */}
       <div className="w-full h-full relative">
-        {/* Controls container */}
         <div className="absolute inset-0 pointer-events-none">
-          {/* Selection Overlay - visible when card is selected */}
           {isSelected && !isOverlay && (
-            <div className="absolute inset-0 bg-blue-500/30 pointer-events-none z-10 border-4 border-blue-500" />
+            <div className="absolute inset-0 bg-blue-500/10 pointer-events-none z-10 border-4 border-blue-500" />
           )}
 
-          {/* Selection Checkbox */}
           {!isOverlay && (
             <div
               className={`absolute left-1 top-1 w-5 h-5 rounded border-2 flex items-center justify-center cursor-pointer z-20 transition-opacity pointer-events-auto ${isSelected
@@ -160,7 +149,6 @@ export const CardView = memo(function CardView({
             </div>
           )}
 
-          {/* ⠿ Drag Handle - Desktop Only */}
           {!disabled && !mobile && !isOverlay && (
             <div
               {...listeners}
@@ -172,7 +160,6 @@ export const CardView = memo(function CardView({
             </div>
           )}
 
-          {/* ↻ Flip Button */}
           {!isOverlay && (
             <div
               data-testid="flip-button"
@@ -203,12 +190,13 @@ const SortableCard = memo(function SortableCard(props: SortableCardProps) {
       disabled: props.disabled,
     });
 
-  // Calculate actual card dimensions
+  const cardWidthMm = useSettingsStore((state) => state.cardWidthMm);
+  const cardHeightMm = useSettingsStore((state) => state.cardHeightMm);
   const actualCardWidth = imageBleedWidth !== undefined
-    ? CONSTANTS.CARD_WIDTH_MM + imageBleedWidth * 2
+    ? cardWidthMm + imageBleedWidth * 2
     : totalCardWidth;
   const actualCardHeight = imageBleedWidth !== undefined
-    ? CONSTANTS.CARD_HEIGHT_MM + imageBleedWidth * 2
+    ? cardHeightMm + imageBleedWidth * 2
     : totalCardHeight;
 
   const scaledTransform = transform ? {

@@ -1,17 +1,14 @@
-/**
- * CardControlsOverlay - HTML overlay controls for PixiJS canvas cards
- * 
- * Renders selection checkboxes, drag handles, and flip buttons
- * positioned over cards rendered by PixiVirtualCanvas.
- */
-
 import { memo, useRef, useCallback, useEffect } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { Check, RefreshCw } from "lucide-react";
 import { useArtworkModalStore } from "@/store";
 import { useSelectionStore } from "@/store/selection";
+import { useCardFindStore } from "@/store/cardFind";
+import { usePictureFailures } from "@/store/pictureFailures";
 import { PlaceholderCard } from "@/components/common";
 import type { CardOption } from "@/types";
+import { FindFlash } from "./FindFlash";
+import { preloadCardModals } from "../cardModals";
 
 export interface CardControlLayout {
     card: CardOption;
@@ -21,14 +18,15 @@ export interface CardControlLayout {
     width: number;
     height: number;
     hasImage: boolean;
+    back?: CardOption;
 }
 
 interface CardControlsOverlayProps {
     cardLayouts: CardControlLayout[];
-    allCards: CardOption[]; // All navigable cards for modal navigation
+    allCards: CardOption[]; // for moving between cards in the modal
     containerWidth: number;
     containerHeight: number;
-    scrollContainerRef: React.RefObject<HTMLDivElement | null>; // Direct ref for synchronous scroll sync
+    scrollContainerRef: React.RefObject<HTMLDivElement | null>;
     mobile?: boolean;
     disabled?: boolean;
     zoom: number;
@@ -41,9 +39,6 @@ interface CardControlsOverlayProps {
     }) => void;
 }
 
-/**
- * Single card control overlay - handles one card's interactive controls
- */
 const CardControl = memo(function CardControl({
     card,
     globalIndex,
@@ -52,6 +47,7 @@ const CardControl = memo(function CardControl({
     width,
     height,
     hasImage,
+    back,
     allCards,
     mobile,
     disabled,
@@ -73,22 +69,23 @@ const CardControl = memo(function CardControl({
 }) {
     const openArtworkModal = useArtworkModalStore((state) => state.openModal);
 
-    // Selection state
     const isSelected = useSelectionStore((state) => state.selectedCards.has(card.uuid));
     const toggleSelection = useSelectionStore((state) => state.toggleSelection);
     const hasAnySelection = useSelectionStore((state) => state.selectedCards.size > 0);
     const isFlipped = useSelectionStore((state) => state.flippedCards.has(card.uuid));
     const toggleFlip = useSelectionStore((state) => state.toggleFlip);
+    const shown = isFlipped && back ? back : card;
+    const hasFailed = usePictureFailures((state) => !hasImage && !!shown.imageId && state.failed.has(shown.imageId));
+    const tryAgain = usePictureFailures((state) => state.tryAgain);
+    // Selected per card, so that only the found card renders again
+    const flashToken = useCardFindStore((state) => (state.flash?.uuid === card.uuid ? state.flash.token : null));
 
-    // Sortable setup for drag/drop reordering
-    // On mobile, drag is enabled via long-press (TouchSensor has 200ms delay)
     const { attributes, listeners, setNodeRef, transition, isDragging } = useSortable({
         id: card.uuid,
         disabled: disabled,
     });
 
-    // Don't apply useSortable transform - positions are calculated from localCards
-    // which updates dynamically during drag. Applying transform would cause double movement.
+    // useSortable's transform is left out: the positions already follow the order during a drag, and the card would move twice
     const style = {
         transition,
     };
@@ -96,7 +93,6 @@ const CardControl = memo(function CardControl({
     const clickTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
     const handleCardClick = useCallback((e: React.MouseEvent) => {
-        // Shift+click for range selection
         if (e.shiftKey && onRangeSelect) {
             e.preventDefault();
             e.stopPropagation();
@@ -104,17 +100,12 @@ const CardControl = memo(function CardControl({
             return;
         }
 
-        // Ctrl/Cmd+click for multi-select
         if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
             e.stopPropagation();
             toggleSelection(card.uuid, globalIndex);
             return;
         }
-
-        // Detect if this is an MPC card to set initial art source
-        const isMpcCard = card.imageId?.includes('/api/cards/images/mpc');
-        const initialArtSource = isMpcCard ? 'mpc' as const : undefined;
 
         if (mobile) {
             if (clickTimeoutRef.current) {
@@ -136,7 +127,6 @@ const CardControl = memo(function CardControl({
                         allCards,
                         initialTab: isSelected ? 'settings' : 'artwork',
                         initialFace: isFlipped ? 'back' : 'front',
-                        initialArtSource,
                     });
                     clickTimeoutRef.current = null;
                 }, 300);
@@ -148,7 +138,6 @@ const CardControl = memo(function CardControl({
                 allCards,
                 initialTab: isSelected ? 'settings' : 'artwork',
                 initialFace: isFlipped ? 'back' : 'front',
-                initialArtSource,
             });
         }
     }, [allCards, card, globalIndex, isFlipped, isSelected, mobile, onRangeSelect, openArtworkModal, setContextMenu, toggleSelection]);
@@ -196,8 +185,13 @@ const CardControl = memo(function CardControl({
             }}
             onClick={handleCardClick}
             onContextMenu={handleContextMenu}
+            onPointerEnter={preloadCardModals}
+            onPointerDownCapture={preloadCardModals}
+            onFocusCapture={preloadCardModals}
         >
-            {/* Controls container - Scaled to zoom so buttons grow/shrink with card */}
+            {flashToken !== null && <FindFlash key={flashToken} />}
+
+            {/* Laid out at zoom 1 and scaled, so that the buttons grow and shrink with the card */}
             <div
                 className="absolute top-0 left-0 pointer-events-none"
                 style={{
@@ -207,13 +201,13 @@ const CardControl = memo(function CardControl({
                     transformOrigin: 'top left',
                 }}
             >
-                {/* Inner Overlay content - relative to unzoomed size */}
                 <div className="absolute inset-0">
-                    {/* Loading spinner or error state - shown when image is not yet loaded */}
                     {!hasImage && (
                         <PlaceholderCard
-                            name={card.name}
+                            name={hasFailed ? shown.name : card.name}
                             error={card.lookupError}
+                            onTryAgain={hasFailed ? () => tryAgain([shown.imageId!]) : undefined}
+                            toChoose={card.awaitsChoice}
                             onErrorClick={(e) => {
                                 e.stopPropagation();
                                 openArtworkModal({
@@ -221,18 +215,17 @@ const CardControl = memo(function CardControl({
                                     index: globalIndex,
                                     allCards,
                                     initialTab: 'artwork',
-                                    initialOpenAdvancedSearch: true,
+                                    // A card that awaits a choice has its candidates listed in the modal itself
+                                    initialOpenAdvancedSearch: !card.awaitsChoice,
                                 });
                             }}
                         />
                     )}
 
-                    {/* Selection Overlay - visible when card is selected */}
                     {isSelected && (
-                        <div className="absolute inset-0 bg-blue-500/30 pointer-events-none z-10 border-4 border-blue-500" />
+                        <div className="absolute inset-0 bg-blue-500/10 pointer-events-none z-10 border-4 border-blue-500" />
                     )}
 
-                    {/* Selection Checkbox */}
                     <div
                         className={`absolute left-1 top-1 ${mobile ? 'w-7 h-7' : 'w-5 h-5'} rounded border-2 flex items-center justify-center cursor-pointer z-20 transition-opacity pointer-events-auto ${isSelected
                             ? 'bg-blue-600 border-blue-600 opacity-100'
@@ -248,7 +241,6 @@ const CardControl = memo(function CardControl({
                         {isSelected && <Check className={`${mobile ? 'w-4 h-4' : 'w-3.5 h-3.5'} text-white`} />}
                     </div>
 
-                    {/* ↻ Flip Button */}
                     <div
                         data-testid="flip-button"
                         className={`absolute ${mobile ? 'right-[4px] top-1 w-8 h-8' : 'right-[4px] top-1 w-6 h-6'} rounded-sm flex items-center justify-center cursor-pointer group-hover:opacity-100 select-none z-20 transition-colors pointer-events-auto ${isFlipped
@@ -266,10 +258,7 @@ const CardControl = memo(function CardControl({
     );
 });
 
-/**
- * CardControlsOverlay - Container for all card control overlays
- * Renders positioned controls over the PixiJS canvas
- */
+/** The HTML controls (selection, flip, drag, click) placed over the cards that PixiVirtualCanvas draws. */
 export const CardControlsOverlay = memo(function CardControlsOverlay({
     cardLayouts,
     allCards,
@@ -284,7 +273,7 @@ export const CardControlsOverlay = memo(function CardControlsOverlay({
 }: CardControlsOverlayProps) {
     const innerRef = useRef<HTMLDivElement>(null);
 
-    // Synchronous scroll handling - bypasses React render cycle for perfect sync
+    // Scrolls outside React's render cycle, to stay aligned with the canvas
     useEffect(() => {
         const scrollContainer = scrollContainerRef.current;
         const inner = innerRef.current;
@@ -294,7 +283,6 @@ export const CardControlsOverlay = memo(function CardControlsOverlay({
             inner.style.transform = `translateY(${-scrollContainer.scrollTop}px)`;
         };
 
-        // Initial position
         handleScroll();
 
         scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
@@ -303,13 +291,14 @@ export const CardControlsOverlay = memo(function CardControlsOverlay({
 
     return (
         <div
-            className="absolute top-0 left-0 pointer-events-none overflow-hidden"
+            // "clip", not "hidden": the browser scrolls a hidden box when focus goes to a card below the fold,
+            // which would shift this layer off the pictures
+            className="absolute top-0 left-0 pointer-events-none overflow-clip"
             style={{
                 width: containerWidth,
                 height: containerHeight,
             }}
         >
-            {/* Inner container with scroll transform - synced directly to scroll container */}
             <div ref={innerRef}>
                 {cardLayouts.map((layout) => (
                     <CardControl

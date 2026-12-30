@@ -1,5 +1,23 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { getOptimalScryfallResolution, getOptimalMpcResolution, applyScryfallResolution } from './imageHelper';
+import { getOptimalScryfallResolution, getOptimalMpcResolution, applyScryfallResolution, parseImageIdFromUrl } from './imageHelper';
+
+describe('the id a picture is stored under', () => {
+  it('is the file id in the id parameter of an address', () => {
+    expect(parseImageIdFromUrl('/api/cards/images/mpc?id=abc123')).toBe('abc123');
+    expect(parseImageIdFromUrl('http://localhost:3001/api/cards/images/mpc?id=abc123&size=large')).toBe('abc123&size=large');
+    expect(parseImageIdFromUrl('https://drive.google.com/uc?export=download&id=abc123')).toBe('abc123');
+  });
+
+  it('is the address itself where there is no such parameter, whatever its path ends in', () => {
+    for (const address of ['https://lh3.googleusercontent.com/d/1dB01iC5vj33M9uE4UFqixo8JD83KTYid=s0', 'https://example.org/picture.png?grid=2', 'https://example.org/a.png', 'abc123', '']) {
+      expect(parseImageIdFromUrl(address)).toBe(address);
+    }
+  });
+
+  it('is the address without its version for the first catalogue', () => {
+    expect(parseImageIdFromUrl('https://cards.scryfall.io/png/front/a.png?1234')).toBe('https://cards.scryfall.io/png/front/a.png');
+  });
+});
 
 describe('imageHelper resolution functions', () => {
   let originalDpr: number;

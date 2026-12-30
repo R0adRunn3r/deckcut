@@ -10,7 +10,6 @@ import * as constants from '../constants';
 // Mocks
 vi.mock("./dbUtils");
 vi.mock("./undoableActions");
-vi.mock("./scryfallApi"); // Mock Scryfall API
 vi.mock('../constants', async () => {
   const originalConstants = await vi.importActual('../constants');
   return {

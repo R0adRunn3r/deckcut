@@ -71,8 +71,8 @@ const MANA_PATHS: Record<
         fg: "#000",
         paths: [
             {
-                d: "M50 15 L60 40 L85 40 L65 60 L75 85 L50 70 L25 85 L35 60 L15 40 L40 40 Z", // Generic star/pentagon shape for multicolor
-                fill: "#D4AF37", // Gold
+                d: "M50 15 L60 40 L85 40 L65 60 L75 85 L50 70 L25 85 L35 60 L15 40 L40 40 Z",
+                fill: "#D4AF37",
             },
         ],
     },

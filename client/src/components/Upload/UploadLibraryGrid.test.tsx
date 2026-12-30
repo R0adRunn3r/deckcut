@@ -1,10 +1,11 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom';
 import { UploadLibraryGrid, type UploadLibraryGridProps } from './UploadLibraryGrid';
 import type { UploadLibraryItem } from '@/helpers/uploadLibrary';
 import * as uploadLibraryHelpers from '@/helpers/uploadLibrary';
 import { useToastStore } from '@/store/toast';
+import { useSettingsStore } from '@/store/settings';
 
 // Mock dependencies
 vi.mock('@/helpers/uploadLibrary', () => ({
@@ -16,7 +17,7 @@ vi.mock('@/helpers/uploadLibrary', () => ({
     unlinkUploadFaces: vi.fn(),
 }));
 
-vi.mock('@/helpers/scryfallApi', () => ({
+vi.mock('@/data/scryfall', () => ({
     getCardByName: vi.fn(),
 }));
 
@@ -24,6 +25,7 @@ vi.mock('@/helpers/scryfallApi', () => ({
 const mockShowSuccessToast = vi.fn();
 vi.spyOn(useToastStore, 'getState').mockReturnValue({
     showSuccessToast: mockShowSuccessToast,
+    showDoneToast: mockShowSuccessToast,
 } as unknown as ReturnType<typeof useToastStore.getState>);
 
 // Mock CardGrid to simplify testing
@@ -83,6 +85,24 @@ describe('UploadLibraryGrid', () => {
         vi.mocked(uploadLibraryHelpers.sortUploadLibraryItems).mockReturnValue(items);
         vi.mocked(uploadLibraryHelpers.getUploadLibraryGroupKey).mockReturnValue('Recent');
         confirmSpy.mockReturnValue(true);
+    });
+
+    describe('saying what card a picture is', () => {
+        afterEach(() => { useSettingsStore.setState({ activeTcg: 'mtg' }); });
+
+        it('is offered in a project of a game whose catalogue can identify a card', () => {
+            useSettingsStore.setState({ activeTcg: 'mtg' });
+            render(<UploadLibraryGrid {...defaultProps} />);
+            expect(screen.getAllByTitle('Identify card').length).toBeGreaterThan(0);
+        });
+
+        it.each(['pokemon', 'own-game', 'a-later-game'])('is not offered in a project of %s, and the other actions still are', (game) => {
+            useSettingsStore.setState({ activeTcg: game });
+            render(<UploadLibraryGrid {...defaultProps} />);
+            expect(screen.queryByTitle('Identify card')).not.toBeInTheDocument();
+            expect(screen.queryByTitle('Update ID')).not.toBeInTheDocument();
+            expect(screen.getAllByTitle('Add to favorites').length).toBeGreaterThan(0);
+        });
     });
 
     it('renders list of items', () => {

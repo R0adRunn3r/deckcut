@@ -5,13 +5,22 @@ import { DarkenMode } from '../../../shared/types';
 import { type Image } from "@/db";
 import { hasAdvancedOverrides, overridesToRenderParams, renderCardWithOverridesWorker } from "./cardCanvasWorker";
 import { useSettingsStore } from "@/store/settings";
-import { getLocalBleedImageUrl } from "./imageHelper";
+import { imageUrlContext } from "./imageHelper";
+import { fetchPicture, loadPicture } from "./loadPicture";
+import { whenServerKnown } from "@/store/serverStatus";
 import { renderBleedCanvasDirect } from "./webglImageProcessing";
 import { darkenModeToInt } from "../components/CardCanvas/types";
-import { setEffectCacheEntryWithDpi } from "./effectCache";
+import { setEffectCacheEntry } from "./effectCache";
+import { exactFillEdgesMm, preparedRenderKey } from "./bleedFill";
+import { CONSTANTS } from "@/constants/commonConstants";
 import { getEffectiveGlobalDarkenMode } from "./imageSourceUtils";
+import { projectPreparedDpi } from "./pdf/resolution";
+import { BLANK_CARD_IMAGE_ID } from "./pdf/pageLayout";
+import { noPictureStrings } from "../components/Games/strings";
+import { sortCards, sortInUse, sortOfGame } from "./sortAndFilterUtils";
+import { gameModule } from "@/games/registry";
+import { projectGameOf } from "@/games/legacy";
 
-// Sanitize filename helper (simple local version sufficient for now, or could move to utils)
 function sanitizeFilename(name: string): string {
   return (
     name
@@ -41,45 +50,119 @@ function preferPng(url: string) {
 type ExportOpts = {
   cards: CardOption[];
   images: Image[];
-  fileBaseName?: string; // default: card_images_YYYY-MM-DD
-  concurrency?: number; // default: 6
+  fileBaseName?: string; // the date is appended; default: card_images
+  concurrency?: number;
 };
 
-// Result of processing a single card
+export interface ImagesExportResult {
+  files: number;
+  /** The resolution of the files */
+  dpi: number;
+  /** The resolution set in the project */
+  askedDpi: number;
+  /** Shown to the user when files are missing or below the project's resolution */
+  notice: string | null;
+}
+
+/**
+ * The files are the pictures prepared for the page, at most 1200 dpi and less for very large cards;
+ * only the PDF export renders at the project's full resolution.
+ * @param withoutPicture cards that gave no file: waiting for a choice, not found, or not loaded
+ */
+export function imagesExportResult(
+  files: number,
+  settings: { dpi: number; cardWidthMm: number; cardHeightMm: number } = useSettingsStore.getState(),
+  withoutPicture = 0,
+): ImagesExportResult {
+  const askedDpi = settings.dpi;
+  const dpi = projectPreparedDpi(settings);
+  const resolution = files > 0 && dpi < askedDpi
+    ? `Images saved at ${dpi} DPI, not ${askedDpi}: they are the pictures prepared for the page, which stop at ${dpi} DPI for cards of this size. Export a PDF for the full ${askedDpi} DPI.`
+    : null;
+  const notice = [withoutPicture > 0 ? noPictureStrings.noFile(withoutPicture) : null, resolution].filter(Boolean).join(" ") || null;
+  return { files, dpi, askedDpi, notice };
+}
+
+interface FileToExport {
+  card: CardOption;
+  /** Without the extension */
+  name: string;
+}
+
+/** Fronts in the order the page shows them; must sort as hooks/useFilteredAndSortedCards.ts does. */
+function inSheetOrder(fronts: CardOption[]): CardOption[] {
+  const settings = useSettingsStore.getState();
+  const game = gameModule(projectGameOf(settings));
+  return sortCards(fronts, { by: sortInUse(game, settings.sortBy), order: settings.sortOrder, own: sortOfGame(game, settings.sortBy) });
+}
+
+/** Backs with the same picture and adjustments share a key and give one file. A back without a picture is unique. */
+function backFileKey(back: CardOption): string {
+  if (!back.imageId) return `card:${back.uuid}`;
+  const adjustments = Object.entries(back.overrides ?? {}).filter(([, value]) => value !== undefined).sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([back.imageId, adjustments]);
+}
+
+/**
+ * The files of an export, in order: each front with its number on the sheet, followed by its back when no other card
+ * has the same one; then the shared backs, once each. Blank backs give no file.
+ */
+function filesToExport(cards: readonly CardOption[]): FileToExport[] {
+  const fronts = inSheetOrder(cards.filter((card) => !card.linkedFrontId));
+  const backs = new Map(cards.flatMap((card) => (card.linkedFrontId && card.imageId !== BLANK_CARD_IMAGE_ID ? [[card.linkedFrontId, card] as const] : [])));
+
+  const uses = new Map<string, number>();
+  for (const front of fronts) {
+    const back = backs.get(front.uuid);
+    if (back) uses.set(backFileKey(back), (uses.get(backFileKey(back)) ?? 0) + 1);
+  }
+
+  // Compared in lower case: on some file systems "Rose" and "rose" are the same file
+  const taken = new Set<string>();
+  const unique = (name: string) => {
+    let free = name;
+    for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${name} (${n})`;
+    taken.add(free.toLowerCase());
+    return free;
+  };
+
+  const files: FileToExport[] = [];
+  const shared = new Map<string, FileToExport>();
+  fronts.forEach((front, i) => {
+    const number = String(i + 1).padStart(3, "0");
+    const nameOf = (card: CardOption) => sanitizeFilename(card.name || `Card ${i + 1}`);
+    if (front.imageId !== BLANK_CARD_IMAGE_ID) files.push({ card: front, name: `${number} - ${unique(nameOf(front))}` });
+
+    const back = backs.get(front.uuid);
+    if (!back) return;
+    const key = backFileKey(back);
+    if (uses.get(key) === 1) files.push({ card: back, name: `${number} - ${unique(`${nameOf(back)} (back)`)}` });
+    else if (!shared.has(key)) shared.set(key, { card: back, name: unique(`Back - ${nameOf(back)}`) });
+  });
+  return [...files, ...shared.values()];
+}
+
 type ExportResult = {
   blob: Blob;
   filename: string;
 } | null;
 
-/**
- * Shared logic to process a card: resolve image, apply overrides, and generate filename.
- */
-async function processCardForExport(
-  c: CardOption,
-  index: number,
+/** Renders one file with the card's darkening and adjustments; null when it has no picture. Exported for the dev bench. */
+export async function processCardForExport(
+  { card: c, name }: FileToExport,
   imagesById: Map<string, Image>,
-  usedNames: Map<string, number>
+  settings: ReturnType<typeof useSettingsStore.getState> = useSettingsStore.getState()
 ): Promise<ExportResult> {
   const image = c.imageId ? imagesById.get(c.imageId) : undefined;
-  let url = image?.sourceUrl || "";
+  const url = image?.sourceUrl || "";
 
   if (!url && !image?.originalBlob) {
-    return null; // empty slot
+    return null;
   }
-
-  // If it’s not a user upload, run it through the proxy to get the bleed version
-  if (!c.isUserUpload) {
-    url = getLocalBleedImageUrl(preferPng(url));
-  }
-
-  const baseName = sanitizeFilename(c.name || `Card ${index + 1}`);
-  const idx = String(index + 1).padStart(3, "0");
 
   let blob: Blob;
 
-  // Prefer exportBlob (has bleed/processing applied) over originalBlob
-  // Then select the appropriate darken mode version
-  const globalSettings = useSettingsStore.getState();
+  const globalSettings = settings;
   const darkenMode = globalSettings.darkenMode;
   const useGlobalSettings = c.overrides?.darkenUseGlobalSettings ?? true;
   const cardDarkenMode = c.overrides?.darkenMode;
@@ -89,7 +172,8 @@ async function processCardForExport(
     image?.source ?? null,
     globalSettings.darkenApplyToScryfall,
     globalSettings.darkenApplyToMpc,
-    globalSettings.darkenApplyToUploads
+    globalSettings.darkenApplyToUploads,
+    globalSettings.darkenApplyToCardbacks
   );
 
   const effectiveDarkenMode = (useGlobalSettings ? effectiveGlobalDarkenMode : cardDarkenMode) ?? effectiveGlobalDarkenMode;
@@ -105,10 +189,10 @@ async function processCardForExport(
 
   const darkenOpts = {
     darkenThreshold: resolveParam(c.overrides?.darkenThreshold, 30),
-    darkenContrast: isAutoContrast ? 2.0 : resolveParam(c.overrides?.darkenContrast, 2.0),
-    darkenEdgeWidth: resolveParam(c.overrides?.darkenEdgeWidth, 0.1),
-    darkenAmount: resolveParam(c.overrides?.darkenAmount, 1.0),
-    darkenBrightness: isAutoContrast ? -50 : resolveParam(c.overrides?.darkenBrightness, -50),
+    darkenContrast: isAutoContrast ? 2.0 : resolveParam(c.overrides?.darkenContrast, globalSettings.darkenContrast),
+    darkenEdgeWidth: resolveParam(c.overrides?.darkenEdgeWidth, globalSettings.darkenEdgeWidth),
+    darkenAmount: resolveParam(c.overrides?.darkenAmount, globalSettings.darkenAmount),
+    darkenBrightness: isAutoContrast ? -50 : resolveParam(c.overrides?.darkenBrightness, globalSettings.darkenBrightness),
     darkenAutoDetect: r_darkenAutoDetect
   };
 
@@ -120,7 +204,7 @@ async function processCardForExport(
     darkenOpts.darkenBrightness !== -50
   );
 
-  // Select the right export blob based on darken mode
+  // The stored darkened versions use the default darken settings only
   let selectedBlob: Blob | undefined;
   let mustRenderManually = needsCustomDarken;
 
@@ -138,8 +222,6 @@ async function processCardForExport(
     selectedBlob = image?.exportBlob;
   }
 
-  // If we asked for a specific darkened version and it wasn't cached,
-  // we must fall back to the base blob and render it manually.
   if (!selectedBlob && effectiveDarkenMode !== 'none') {
     selectedBlob = image?.exportBlob;
     mustRenderManually = true;
@@ -147,6 +229,9 @@ async function processCardForExport(
 
   if (selectedBlob) {
     blob = selectedBlob;
+    const preparedDpi = projectPreparedDpi(globalSettings);
+    // A card back's record holds the resolution of its file, not the prepared one
+    const pictureDpi = c.imageId?.startsWith("cardback_") ? preparedDpi : image?.exportDpi;
 
     if (mustRenderManually) {
       const bitmap = await createImageBitmap(blob);
@@ -155,48 +240,43 @@ async function processCardForExport(
         ...darkenOpts,
         mimeType: blob.type === "image/webp" ? "image/webp" : "image/png"
       });
+      // A bleed colour the user chose must not be darkened
+      const keep = exactFillEdgesMm(c, image?.exportBleedWidth ?? 0, globalSettings, image);
+      if (keep.x > 0 || keep.y > 0) {
+        const pxPerMm = pictureDpi ? pictureDpi / CONSTANTS.MM_PER_IN : bitmap.width / (globalSettings.cardWidthMm + 2 * (image?.exportBleedWidth ?? 0));
+        restoreEdgeBand(darkenCanvas, bitmap, Math.round(keep.x * pxPerMm), Math.round(keep.y * pxPerMm));
+      }
       bitmap.close();
       blob = await darkenCanvas.convertToBlob({ type: blob.type === "image/webp" ? "image/webp" : "image/png" });
     }
 
-    // Apply advanced overrides (brightness, contrast, etc.) if present
     if (hasAdvancedOverrides(c.overrides)) {
-      const params = overridesToRenderParams(c.overrides!, effectiveDarkenMode);
+      const params = { ...overridesToRenderParams(c.overrides!, effectiveDarkenMode), dpi: pictureDpi ?? preparedDpi };
       const bitmap = await createImageBitmap(blob);
       blob = await renderCardWithOverridesWorker(bitmap, params);
       bitmap.close();
-      // Cache for future exports (fire-and-forget)
-      // Use setEffectCacheEntry from helper instead of reimplementing logic
-      if (c.imageId && c.overrides) {
-        const dpi = globalSettings.dpi;
-        void setEffectCacheEntryWithDpi(c.imageId, c.overrides, blob, dpi);
+      // The PDF export takes only effects without darkening, at the project's resolution
+      if (c.imageId && c.overrides && effectiveDarkenMode === DarkenMode.None && preparedDpi === globalSettings.dpi) {
+        void setEffectCacheEntry(c.imageId, c.overrides, selectedBlob, blob, preparedDpi, preparedRenderKey(image));
       }
     }
   } else if (image?.originalBlob) {
     blob = image.originalBlob;
-  } else if (url) {
+  } else {
+    // Never prepared: the source's file, unprocessed
     try {
-      const res = await fetch(url, { mode: "cors", credentials: "omit" });
-      if (!res.ok) {
-        console.warn(`[Export skipped] Could not fetch: ${url}`);
-        return null;
+      if (c.isUserUpload) {
+        blob = await fetchPicture(url, { tries: 1 });
+      } else {
+        await whenServerKnown();
+        blob = await loadPicture(preferPng(url), imageUrlContext(), { tries: 1 });
       }
-      blob = await res.blob();
     } catch (err) {
-      console.warn(`[Export skipped] Error fetching ${url}`, err);
+      console.warn(`[Export skipped] Could not fetch: ${url} (${err instanceof Error ? err.message : String(err)})`);
       return null;
     }
-  } else {
-    return null;
   }
 
-  // de-dupe filenames per printed order
-  // Note: This shared mutation of `usedNames` is safe because we only access it here
-  const count = (usedNames.get(baseName) ?? 0) + 1;
-  usedNames.set(baseName, count);
-  const suffix = count > 1 ? ` (${count})` : "";
-
-  // Try to keep the right extension if we know it; default to .png
   const ext =
     blob.type === "image/jpeg"
       ? "jpg"
@@ -204,11 +284,9 @@ async function processCardForExport(
         ? "webp"
         : "png";
 
-  const filename = `${idx} - ${baseName}${suffix}.${ext}`;
-  return { blob, filename };
+  return { blob, filename: `${name}.${ext}` };
 }
 
-// Simple concurrency limiter
 async function runWithConcurrency<T>(
   jobs: Array<() => Promise<T>>,
   limit: number
@@ -228,47 +306,62 @@ async function runWithConcurrency<T>(
   return results;
 }
 
-export async function ExportImagesZip(opts: ExportOpts) {
+export async function ExportImagesZip(opts: ExportOpts): Promise<ImagesExportResult> {
   const { cards, images, fileBaseName, concurrency = 6 } = opts;
 
   const zip = new JSZip();
-  const usedNames = new Map<string, number>();
   const imagesById = new Map(images.map((img) => [img.id, img]));
+  const toExport = filesToExport(cards);
+  let files = 0;
 
-  // Build a work list
-  const tasks = cards.map((c, i) => async () => {
-    const result = await processCardForExport(c, i, imagesById, usedNames);
-    if (result) {
-      zip.file(result.filename, result.blob);
-    }
-  });
-
-  await runWithConcurrency(tasks, concurrency);
+  const results = await runWithConcurrency(toExport.map((file) => () => processCardForExport(file, imagesById)), concurrency);
+  for (const result of results) {
+    if (!result) continue;
+    zip.file(result.filename, result.blob);
+    files++;
+  }
 
   const date = new Date().toISOString().slice(0, 10);
   const outName = `${fileBaseName || "card_images"}_${date}.zip`;
   const content = await zip.generateAsync({ type: "blob" });
   saveAs(content, outName);
+  return imagesExportResult(files, undefined, toExport.length - files);
 }
 
-/**
- * Export images individually (one file per card).
- * Downloads each image as a separate file.
- */
-export async function ExportImagesIndividual(opts: ExportOpts) {
+/** The same files as the ZIP, each downloaded on its own. */
+export async function ExportImagesIndividual(opts: ExportOpts): Promise<ImagesExportResult> {
   const { cards, images, concurrency = 3 } = opts;
 
-  const usedNames = new Map<string, number>();
   const imagesById = new Map(images.map((img) => [img.id, img]));
+  const toExport = filesToExport(cards);
+  let files = 0;
 
-  const tasks = cards.map((c, i) => async () => {
-    const result = await processCardForExport(c, i, imagesById, usedNames);
+  const tasks = toExport.map((file) => async () => {
+    const result = await processCardForExport(file, imagesById);
     if (result) {
+      files++;
       saveAs(result.blob, result.filename);
-      // Small delay between downloads to prevent browser issues
+      // Browsers can drop downloads that start too close together
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   });
 
   await runWithConcurrency(tasks, concurrency);
+  return imagesExportResult(files, undefined, toExport.length - files);
+}
+
+/** Copies the bands along the edges (pixels, per axis) from `original` back over `canvas`, which has the same size. */
+function restoreEdgeBand(canvas: OffscreenCanvas, original: ImageBitmap, widthX: number, widthY: number): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx || (widthX <= 0 && widthY <= 0)) return;
+  const w = canvas.width, h = canvas.height;
+  const x = Math.max(0, widthX), y = Math.max(0, widthY);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, w, h);
+  ctx.rect(x, y, Math.max(0, w - 2 * x), Math.max(0, h - 2 * y));
+  ctx.clip("evenodd");
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(original, 0, 0);
+  ctx.restore();
 }

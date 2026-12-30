@@ -1,15 +1,12 @@
-/**
- * usePerCardGuides Hook
- * 
- * Manages per-card cut guide rendering for PixiJS virtual canvas.
- * Uses cached GraphicsContext for cards with same dimensions.
- */
-
 import { useRef, useEffect } from 'react';
 import { Graphics, GraphicsContext, type Container, type Application } from 'pixi.js';
-import { generatePerCardGuide, executePathCommands, groupPathCommandsIntoSegments } from '../../helpers/cutGuideUtils';
+import { generatePerCardGuide, executePathCommands, groupPathCommandsIntoSegments, linesOfCommands, rectangleLine } from '../../helpers/cutGuideUtils';
+import { cutWhereClear, isClearAt } from '../../helpers/clearAreas';
 import type { CardWithGlobalLayout } from './PixiVirtualCanvas';
+import type { ClearFaces } from './useClearAreas';
 import { CONSTANTS } from "@/constants/commonConstants";
+import { cardSizeCssPx } from "@/helpers/cardSize";
+import { cardSizeOf, useSettingsStore } from "@/store/settings";
 
 type PerCardGuideStyle = 'corners' | 'rounded-corners' | 'dashed-corners' | 'dashed-rounded-corners' | 'solid-squared-rect' | 'dashed-squared-rect' | 'dashed-rounded-rect' | 'solid-rounded-rect' | 'none';
 type GuidePlacement = 'inside' | 'outside' | 'center';
@@ -25,11 +22,11 @@ interface UsePerCardGuidesProps {
     guideWidth: number;
     cutGuideLengthMm: number;
     activeId?: string | null;
+    /** No guide is drawn over the clear areas of these cards. */
+    clearFaces: ClearFaces;
 }
 
-/**
- * Hook to render per-card cut guides with dimension-based context caching
- */
+/** Draws each card's cut guide on the canvas; cards of the same size share one GraphicsContext. */
 export function usePerCardGuides({
     isReady,
     container,
@@ -41,16 +38,18 @@ export function usePerCardGuides({
     guideWidth,
     cutGuideLengthMm,
     activeId,
+    clearFaces,
 }: UsePerCardGuidesProps): void {
     const graphicsRef = useRef<Map<string, Graphics>>(new Map());
+    const cardWidthPx = useSettingsStore((s) => cardSizeCssPx(cardSizeOf(s)).width);
+    const cardHeightPx = useSettingsStore((s) => cardSizeCssPx(cardSizeOf(s)).height);
+    const cornerRadiusMm = useSettingsStore((s) => s.cardCornerRadiusMm);
 
-    // Render per-card guides
     useEffect(() => {
         if (!isReady || !container) return;
 
         const graphics = graphicsRef.current;
 
-        // Clear existing graphics
         graphics.forEach((g) => {
             try {
                 container.removeChild(g);
@@ -65,18 +64,15 @@ export function usePerCardGuides({
         }
 
         const guideWidthPx = Math.max(0.1, guideWidth);
-        const radiusPx = CONSTANTS.CORNER_RADIUS_MM * CONSTANTS.DISPLAY_MM_TO_PX;
+        const radiusPx = cornerRadiusMm * CONSTANTS.DISPLAY_MM_TO_PX;
         const isRounded = guideStyle.includes('rounded');
         const isRect = guideStyle.includes('rect');
 
-        // Offset for placement
         const halfStroke = guideWidthPx / 2;
         const offset = guidePlacement === 'outside' ? -halfStroke : guidePlacement === 'inside' ? halfStroke : 0;
 
-        // Cache of GraphicsContext by dimension key
         const contextCache = new Map<string, GraphicsContext>();
 
-        // Build context for given dimensions
         const getOrCreateContext = (baseWidthPx: number, baseHeightPx: number): GraphicsContext => {
             const key = `${baseWidthPx.toFixed(1)}-${baseHeightPx.toFixed(1)}`;
 
@@ -85,10 +81,8 @@ export function usePerCardGuides({
 
             ctx = new GraphicsContext();
 
-            // Use configurable guide length (in mm, converted to px)
             const targetLegExtendPx = cutGuideLengthMm * CONSTANTS.DISPLAY_MM_TO_PX;
 
-            // Generate commands using shared utility
             const commands = generatePerCardGuide(
                 baseWidthPx,
                 baseHeightPx,
@@ -100,16 +94,14 @@ export function usePerCardGuides({
             );
 
             if (commands.length > 0) {
-                // Use segment-based rendering to work around Android WebGL artifacts
-                // where implicit lines are drawn between moveTo calls after arcs.
-                // Each segment is stroked separately to prevent these artifacts.
+                // Each segment is stroked on its own: Android WebGL draws stray lines between moveTo calls after arcs
                 const segments = groupPathCommandsIntoSegments(commands);
                 for (const segment of segments) {
                     executePathCommands(ctx, segment);
                     ctx.stroke({ color: guideColor, width: guideWidthPx });
                 }
             } else if (isRect) {
-                // Fallback for solid rects
+                // generatePerCardGuide returns no commands for solid rectangles
                 const r = isRounded ? radiusPx : 0;
                 const x = offset;
                 const y = offset;
@@ -127,15 +119,26 @@ export function usePerCardGuides({
             return ctx;
         };
 
-        // Create Graphics for each card using shared contexts
+        const wholeGuide = () => {
+            const commands = generatePerCardGuide(cardWidthPx, cardHeightPx, radiusPx, guideWidthPx, guideStyle, guidePlacement, cutGuideLengthMm * CONSTANTS.DISPLAY_MM_TO_PX);
+            if (commands.length > 0) return linesOfCommands(commands);
+            return isRect ? [rectangleLine(offset, offset, cardWidthPx - 2 * offset, cardHeightPx - 2 * offset, isRounded ? radiusPx : 0)] : [];
+        };
+
         cards.forEach((card, idx) => {
-            // Skip the actively dragged card
             if (activeId && card.card.uuid === activeId) return;
 
             const bleedPx = card.bleedMm * CONSTANTS.DISPLAY_MM_TO_PX;
 
-            const ctx = getOrCreateContext(CONSTANTS.CARD_WIDTH_PX, CONSTANTS.CARD_HEIGHT_PX);
-            const g = new Graphics(ctx);
+            const clear = clearFaces.get(card.card.uuid);
+            const around = (clear?.bleedMm ?? 0) * CONSTANTS.DISPLAY_MM_TO_PX;
+            const face = { x: -around, y: -around, w: cardWidthPx + 2 * around, h: cardHeightPx + 2 * around };
+            const left = clear ? cutWhereClear(wholeGuide(), (x, y) => isClearAt(clear.areas, face, x, y), 0.5) : null;
+            const g = left ? new Graphics() : new Graphics(getOrCreateContext(cardWidthPx, cardHeightPx));
+            for (const line of left ?? []) {
+                line.forEach(([x, y], i) => { if (i === 0) g.moveTo(x, y); else g.lineTo(x, y); });
+                g.stroke({ color: guideColor, width: guideWidthPx });
+            }
             g.x = card.globalX + bleedPx;
             g.y = card.globalY + bleedPx;
 
@@ -144,9 +147,8 @@ export function usePerCardGuides({
         });
 
         if (app) app.render();
-    }, [isReady, container, app, cards, guideStyle, guideColor, guidePlacement, guideWidth, cutGuideLengthMm, activeId]);
+    }, [isReady, container, app, cards, guideStyle, guideColor, guidePlacement, guideWidth, cutGuideLengthMm, activeId, clearFaces, cardWidthPx, cardHeightPx, cornerRadiusMm]);
 
-    // Cleanup on unmount
     useEffect(() => {
         const graphics = graphicsRef.current;
         return () => {

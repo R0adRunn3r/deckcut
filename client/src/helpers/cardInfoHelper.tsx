@@ -1,9 +1,6 @@
 import type { CardInfo } from "../../../shared/types";
 
-/**
- * Check if a query ends with incomplete tag syntax (e.g., "set:", "c:", "t:")
- * Used to prevent API requests while the user is still typing
- */
+/** True when a query ends with a tag that has no value yet ("set:"): searching must wait until the user types it. */
 export function hasIncompleteTagSyntax(query: string): boolean {
   return /\b\w+:\s*$/i.test(query);
 }
@@ -13,40 +10,30 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
   let mpcIdentifier: string | undefined;
   let isToken: boolean | undefined;
 
-  // Extract [mpc:xxx] notation first
+  // Before the bracket clean-up below, which would drop it
   const mpcMatch = s.match(/\[mpc:([^\]]+)\]/);
   if (mpcMatch) {
     mpcIdentifier = mpcMatch[1];
     s = s.replace(/\[mpc:[^\]]+\]/, '').trim();
   }
 
-  // Extract quantity BEFORE t: prefix detection
-  // Supports: "4x t:treasure", "2 t:human soldier", etc.
+  // Before the t: prefix, which is matched at the start: "4x t:treasure"
   const qtyMatch = s.match(/^\s*(\d+)\s*x?\s+(.+)$/i);
   if (qtyMatch) {
     quantity = parseInt(qtyMatch[1], 10);
     s = qtyMatch[2].trim();
   }
 
-  // Detect t: prefix for explicit token cards
-  // Supports multiple formats:
-  // - t:treasure
-  // - t:token human soldier  
-  // - t:"human soldier" or t:'human soldier' (quoted)
-  // - t:human_soldier (underscores)
-
-  // Format 1: Quoted names - t:"name" or t:'name'
+  // Tokens: t:"human soldier", t:human_soldier, t:token human soldier or t:treasure
   const quotedTokenMatch = s.match(/^t:["']([^"']+)["']$/i);
   if (quotedTokenMatch) {
     isToken = true;
     s = quotedTokenMatch[1].trim();
   }
-  // Format 2: Underscore names - t:human_soldier
   else if (/^t:[a-z0-9]+_[a-z0-9_]+$/i.test(s)) {
     isToken = true;
     s = s.slice(2).replace(/_/g, ' ').trim();
   }
-  // Format 3: t:token name or t:name
   else {
     const tokenPrefixMatch = s.match(/^t:(?:token\s+)?(.+)$/i);
     if (tokenPrefixMatch) {
@@ -72,7 +59,7 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
   let setCode: string | undefined;
   let number: string | undefined;
 
-  // Check for [Set] {Number} format (e.g. [FIC] {7})
+  // [FIC] {7}
   const setNumBrackets = /\s*\[([a-z0-9]+)\]\s*\{([a-z0-9]+)\}\s*$/i;
   const mBrackets = s.match(setNumBrackets);
   if (mBrackets) {
@@ -81,10 +68,10 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
     s = s.replace(setNumBrackets, "").trim();
   }
 
-  // Check for {Number} only format (e.g. Name {123}) - User requested to drop number
+  // Name {123}: a number without a set identifies nothing, so it is dropped
   const numBracketsOnly = /\s*\{([a-z0-9]+)\}\s*$/i;
   const setNumTail = /\s*\(([a-z0-9]{2,5})\)\s*([a-z0-9-]+)?\s*$/i;
-  // Use word boundary (\b) to ensure s: is not matched when part of is: (Scryfall syntax)
+  // \b keeps "s:" from matching inside Scryfall's "is:"
   const setColonTail = /\s*(?:set:|\bs:)([a-z0-9]+)\s*$/i;
   const numColonTail = /\s*(?:num:|cn:)([a-z0-9]+)\s*$/i;
 
@@ -92,7 +79,6 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
   while (parsing) {
     parsing = false;
 
-    // 1. Try to extract Set/Num from [Set] {Num} or [Set]
     if (!setCode) {
       const m = s.match(setNumBrackets);
       if (m) {
@@ -104,7 +90,6 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
       }
     }
 
-    // 2. Strip {Num} pattern (not captured - for compatibility)
     if (!number) {
       const m = s.match(numBracketsOnly);
       if (m) {
@@ -114,7 +99,6 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
       }
     }
 
-    // 3. Try to extract (Set) Number
     if (!setCode && !number) {
       const m = s.match(setNumTail);
       if (m) {
@@ -126,7 +110,6 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
       }
     }
 
-    // 4. Try set: or s:
     if (!setCode) {
       const m = s.match(setColonTail);
       if (m) {
@@ -137,7 +120,6 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
       }
     }
 
-    // 5. Try num: or cn:
     if (!number) {
       const m = s.match(numColonTail);
       if (m) {
@@ -148,7 +130,7 @@ export function extractCardInfo(input: string, quantity: number = 1): CardInfo {
       }
     }
 
-    // 6. Generic cleanup (remove other brackets/carets like [Foil])
+    // Other marks, such as [Foil]
     if (s.match(bracketTail)) {
       s = s.replace(bracketTail, "").trim();
       parsing = true;

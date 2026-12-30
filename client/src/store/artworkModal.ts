@@ -1,37 +1,39 @@
 import { create } from "zustand";
 import type { CardOption } from "../../../shared/types";
-import { extractMpcIdentifierFromImageId } from "@/helpers/mpcAutofillApi";
 import { db } from "@/db";
-import type { PrintInfo } from "@/types";
 import type { Image, Cardback } from "@/db";
+import { ownerOfPicture } from "@/games/descriptions";
+import { artTabOf, type ArtTab } from "@/games/artTabs";
+import { gameOfCard, projectGameOf } from "@/games/legacy";
+import { useSettingsStore } from "@/store/settings";
 
 type ArtworkModalData = {
   card: CardOption | null;
   index: number | null;
-  allCards?: CardOption[]; // List of all navigable cards
+  allCards?: CardOption[]; // for navigation
   initialTab?: 'artwork' | 'settings';
   initialFace?: 'front' | 'back';
-  initialArtSource?: 'scryfall' | 'mpc';
-  initialOpenAdvancedSearch?: boolean; // Auto-open Advanced Search (for failed lookups)
+  initialArtSource?: ArtTab;
+  initialOpenAdvancedSearch?: boolean; // for failed lookups
 };
 
 type Store = {
   open: boolean;
   card: CardOption | null;
   index: number | null;
-  allCards: CardOption[]; // List of all navigable cards
+  allCards: CardOption[]; // for navigation
   initialTab: 'artwork' | 'settings';
   initialFace: 'front' | 'back';
-  initialArtSource: 'scryfall' | 'mpc' | null;
+  initialArtSource: ArtTab | null;
   initialOpenAdvancedSearch: boolean;
   navigationDirection: 'next' | 'prev' | null;
   prefetchedData: {
-    cachedCardPrints: PrintInfo[] | null | undefined;
     imageObject: Image | Cardback | null | undefined;
     linkedBackCard: CardOption | null | undefined;
   };
   openModal: (data: ArtworkModalData) => void;
   closeModal: () => void;
+  /** Stores a changed card: in the navigation list, and in the window when it shows that card */
   updateCard: (updatedCard: CardOption) => void;
   goToNextCard: () => Promise<void>;
   goToPrevCard: () => Promise<void>;
@@ -39,24 +41,13 @@ type Store = {
   setAdvancedSearchZoom: (zoom: number | ((prev: number) => number)) => void;
 };
 
-// Helper to prefetch Dexie data for a specific card
 async function prefetchCardData(card: CardOption) {
   const data: Store['prefetchedData'] = {
-    cachedCardPrints: undefined,
     imageObject: undefined,
     linkedBackCard: undefined,
   };
 
   try {
-    // 1. Prints
-    if (card.name) {
-      const entry = await db.cardMetadataCache.where("name").equals(card.name).first();
-      data.cachedCardPrints = entry?.hasFullPrints ? entry.data.prints : null;
-    } else {
-      data.cachedCardPrints = null;
-    }
-
-    // 2. Linked back card
     if (card.linkedBackId) {
       const backCard = await db.cards.get(card.linkedBackId);
       data.linkedBackCard = backCard || null;
@@ -64,11 +55,7 @@ async function prefetchCardData(card: CardOption) {
       data.linkedBackCard = null;
     }
 
-    // 3. Image object (determine which card to use first based on modal logic)
-    // Note: the modal checks selectedFace === 'back', but on nav doing it generically is hard without knowing initialFace
-    // We fetch the main card's image for now; if initialFace is 'back', it might need the back card's image
-    // To be safe, we fetch both if they exist, but the modal logic is simpler to just fetch the main one and fallback if not ready.
-    // Actually, setting it to undefined allows the LiveQuery to take over correctly if we get it wrong.
+    // Left undefined: the window's live query loads the image of the face it shows
     data.imageObject = undefined;
   } catch (err) {
     console.error("[ArtworkModalStore] Error prefetching data:", err);
@@ -76,6 +63,9 @@ async function prefetchCardData(card: CardOption) {
 
   return data;
 }
+
+/** Counts requests to the window (open, navigate, close), so a navigation that finishes loading after a later request is dropped. */
+let asked = 0;
 
 async function navigateToCard(
   targetIndex: number,
@@ -86,17 +76,18 @@ async function navigateToCard(
   const { allCards } = get();
   const card = allCards[targetIndex];
   if (!card) return;
-  let newSource: 'scryfall' | 'mpc' | null = null;
-  if (card.imageId && extractMpcIdentifierFromImageId(card.imageId)) {
-    newSource = 'mpc';
-  }
+  const mine = ++asked;
+  // Open the tab of the current picture's source, if the card's game has it
+  const game = gameOfCard(card, projectGameOf(useSettingsStore.getState()));
+  const tab = artTabOf(game, ownerOfPicture(card.imageId)?.source);
   const prefetched = await prefetchCardData(card);
+  if (mine !== asked) return;
   set({
     card,
     index: targetIndex,
     initialTab: 'artwork',
     initialFace: 'front',
-    initialArtSource: newSource || 'scryfall',
+    initialArtSource: tab,
     navigationDirection: direction,
     prefetchedData: prefetched,
   });
@@ -113,32 +104,37 @@ export const useArtworkModalStore = create<Store>((set, get) => ({
   initialOpenAdvancedSearch: false,
   navigationDirection: null,
   prefetchedData: {
-    cachedCardPrints: undefined,
     imageObject: undefined,
     linkedBackCard: undefined,
   },
-  openModal: (data) => set({
-    open: true,
-    card: data.card,
-    index: data.index,
-    allCards: data.allCards ?? [],
-    initialTab: data.initialTab ?? 'artwork',
-    initialFace: data.initialFace ?? 'front',
-    initialArtSource: data.initialArtSource ?? null,
-    initialOpenAdvancedSearch: data.initialOpenAdvancedSearch ?? false,
-    navigationDirection: null,
-    prefetchedData: { cachedCardPrints: undefined, imageObject: undefined, linkedBackCard: undefined },
-  }),
-  closeModal: () => set({ open: false, card: null, index: null, allCards: [], initialTab: 'artwork', initialFace: 'front', initialArtSource: null, initialOpenAdvancedSearch: false, navigationDirection: null, prefetchedData: { cachedCardPrints: undefined, imageObject: undefined, linkedBackCard: undefined } }),
+  openModal: (data) => {
+    asked++;
+    set({
+      open: true,
+      card: data.card,
+      index: data.index,
+      allCards: data.allCards ?? [],
+      initialTab: data.initialTab ?? 'artwork',
+      initialFace: data.initialFace ?? 'front',
+      initialArtSource: data.initialArtSource ?? null,
+      initialOpenAdvancedSearch: data.initialOpenAdvancedSearch ?? false,
+      navigationDirection: null,
+      prefetchedData: { imageObject: undefined, linkedBackCard: undefined },
+    });
+  },
+  closeModal: () => {
+    asked++;
+    set({ open: false, card: null, index: null, allCards: [], initialTab: 'artwork', initialFace: 'front', initialArtSource: null, initialOpenAdvancedSearch: false, navigationDirection: null, prefetchedData: { imageObject: undefined, linkedBackCard: undefined } });
+  },
   updateCard: (updatedCard: CardOption) =>
     set((state) => {
-      if (!state.card || state.index === null) return state;
-      // Update both the current card AND the corresponding entry in allCards
-      const updatedAllCards = [...state.allCards];
-      updatedAllCards[state.index] = updatedCard;
+      if (!state.card) return state;
+      // The window may have moved to another card since this one was changed
       return {
-        card: updatedCard,
-        allCards: updatedAllCards,
+        ...(state.card.uuid === updatedCard.uuid ? { card: updatedCard } : {}),
+        ...(state.allCards.some((card) => card.uuid === updatedCard.uuid)
+          ? { allCards: state.allCards.map((card) => (card.uuid === updatedCard.uuid ? updatedCard : card)) }
+          : {}),
       };
     }),
   goToNextCard: async () => {

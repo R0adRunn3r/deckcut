@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import "fake-indexeddb/auto";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { db } from "@/db";
+import { usePictureFailures } from "@/store/pictureFailures";
 import {
     ImportSession,
     createImportSession,
@@ -7,6 +10,7 @@ import {
     hasActiveSession,
     markCardProcessed,
     markCardFailed,
+    trackImport,
 } from "./importSession";
 
 describe("ImportSession", () => {
@@ -251,6 +255,84 @@ describe("ImportSession", () => {
             const stats = session.getStats();
             expect(stats.imagesProcessed).toBe(1);
             expect(stats.persistentCacheHits).toBe(1);
+        });
+    });
+
+    describe("following an import", () => {
+        const blob = new Blob(["x"]);
+        const LAMP = "https://pictures.example/lamp.png";
+        const HARBOR = "https://pictures.example/harbor.png";
+        let warn: ReturnType<typeof vi.spyOn>;
+
+        const add = (...cards: [uuid: string, imageId?: string][]) =>
+            db.cards.bulkAdd(cards.map(([uuid, imageId], order) => ({ uuid, name: uuid, order, isUserUpload: false, imageId })));
+        const picture = (id: string, ready: boolean) => db.images.put({ id, refCount: 1, ...(ready ? { displayBlob: blob } : {}) });
+        /** What the next import does to the one before it */
+        const nextImport = () => { createImportSession({ importType: "unknown", cardUuids: [] }); };
+
+        beforeEach(async () => {
+            await db.cards.clear();
+            await db.images.clear();
+            usePictureFailures.getState().clear();
+            warn = vi.spyOn(console, "warn").mockImplementation(() => { });
+            vi.spyOn(console, "log").mockImplementation(() => { });
+        });
+        afterEach(() => { vi.restoreAllMocks(); });
+
+        it("counts every copy when the picture they share is ready", async () => {
+            await add(["lamp-1", LAMP], ["lamp-2", LAMP], ["harbor", HARBOR]);
+            await trackImport(["lamp-1", "lamp-2", "harbor"], "unknown");
+            const session = getCurrentSession()!;
+            markCardProcessed("lamp-1", false, LAMP);
+            expect(session.getStats()).toMatchObject({ totalCards: 3, imagesProcessed: 2, networkFetches: 2 });
+            // A card that was there before the import can be the one its picture is asked for with
+            markCardProcessed("an-older-card", false, HARBOR);
+            expect(session.isComplete).toBe(true);
+            nextImport();
+            expect(warn).not.toHaveBeenCalled();
+        });
+
+        it("counts what was ready before the end of a second import, with where it came from", async () => {
+            await add(["first", LAMP]);
+            await trackImport(["first"], "unknown");
+            markCardProcessed("first", false, LAMP);
+
+            await add(["second", HARBOR]);
+            markCardProcessed("second", false, HARBOR);
+            await trackImport(["second"], "unknown");
+            expect(getCurrentSession()!.getStats()).toMatchObject({ imagesProcessed: 1, networkFetches: 1, persistentCacheHits: 0 });
+            nextImport();
+            expect(warn).not.toHaveBeenCalled();
+        });
+
+        it("counts a picture that was there already, one that failed and a card without one", async () => {
+            await add(["ready", LAMP], ["refused", HARBOR], ["bare"]);
+            await picture(LAMP, true);
+            await picture(HARBOR, false);
+            usePictureFailures.getState().noteFailed(HARBOR);
+            await trackImport(["ready", "refused", "bare", "deleted-since"], "unknown");
+            expect(getCurrentSession()!.getStats()).toMatchObject({ totalCards: 3, imagesProcessed: 1, persistentCacheHits: 1, imagesFailed: 2 });
+            nextImport();
+            expect(warn).not.toHaveBeenCalled();
+        });
+
+        it("still warns of a card whose picture never came", async () => {
+            await add(["lamp", LAMP], ["harbor", HARBOR]);
+            await picture(HARBOR, false);
+            await trackImport(["lamp", "harbor"], "unknown");
+            markCardProcessed("lamp", false, LAMP);
+            nextImport();
+            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("1 cards never processed"), ["harbor"]);
+        });
+
+        it("counts a picture that failed and came at a later try once", async () => {
+            await add(["lamp", LAMP], ["harbor", HARBOR]);
+            await trackImport(["lamp", "harbor"], "unknown");
+            markCardFailed("lamp", LAMP);
+            markCardProcessed("lamp", false, LAMP);
+            const session = getCurrentSession()!;
+            expect(session.getStats()).toMatchObject({ imagesProcessed: 1, imagesFailed: 0 });
+            expect(session.isComplete).toBe(false);
         });
     });
 });

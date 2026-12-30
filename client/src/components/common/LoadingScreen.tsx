@@ -1,12 +1,7 @@
 import logoSvg from "@/assets/logo.svg";
 
-/**
- * Unified loading screen component used across all Suspense boundaries.
- * Shows the app logo with a spinning border for a consistent loading experience.
- * Uses inline styles to ensure proper dark/light mode even before Tailwind CSS loads.
- */
 export function LoadingScreen() {
-    // Check color scheme preference for inline styles (works before Tailwind loads)
+    // The background is also set inline, so it is right before the stylesheet loads
     const isDark = typeof window !== 'undefined'
         && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
 

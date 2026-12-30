@@ -1,10 +1,4 @@
-/**
- * Moxfield API Proxy Router
- *
- * Proxies requests to Moxfield's API to avoid CORS issues.
- * Uses PostmanRuntime User-Agent to bypass Cloudflare protection.
- * Includes 5-minute LRU cache to reduce external API load.
- */
+/** Proxy for Moxfield's API, which does not allow cross-origin requests. */
 
 import express from "express";
 import { LRUCache } from "../utils/lruCache.js";
@@ -13,7 +7,6 @@ export const moxfieldRouter = express.Router();
 
 const MOXFIELD_API_BASE = "https://api2.moxfield.com/v2";
 
-// Cache deck responses for 5 minutes to reduce API load
 interface DeckCacheEntry {
     data: unknown;
     timestamp: number;
@@ -21,19 +14,13 @@ interface DeckCacheEntry {
 const deckCache = new LRUCache<string, DeckCacheEntry>(100);
 const DECK_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
-/**
- * GET /decks/:id
- * Proxy endpoint for fetching Moxfield deck data
- */
 moxfieldRouter.get("/decks/:id", async (req, res) => {
     const deckId = req.params.id;
 
-    // Validate deck ID format (alphanumeric with dashes and underscores)
     if (!/^[a-zA-Z0-9_-]+$/.test(deckId)) {
         return res.status(400).json({ error: "Invalid deck ID" });
     }
 
-    // Check cache first
     const cached = deckCache.get(deckId);
     if (cached && Date.now() - cached.timestamp < DECK_CACHE_TTL_MS) {
         return res.json(cached.data);
@@ -42,6 +29,7 @@ moxfieldRouter.get("/decks/:id", async (req, res) => {
     try {
         const response = await fetch(`${MOXFIELD_API_BASE}/decks/all/${deckId}`, {
             headers: {
+                // Gets past Moxfield's Cloudflare protection
                 "User-Agent": "PostmanRuntime/7.31.1",
                 "Content-Type": "application/json; charset=utf-8",
                 Accept: "application/json",
@@ -58,7 +46,6 @@ moxfieldRouter.get("/decks/:id", async (req, res) => {
 
         const data = await response.json();
 
-        // Cache successful response
         deckCache.set(deckId, { data, timestamp: Date.now() });
 
         return res.json(data);

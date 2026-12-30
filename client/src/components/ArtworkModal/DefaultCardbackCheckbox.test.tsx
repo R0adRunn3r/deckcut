@@ -122,34 +122,12 @@ describe("DefaultCardbackCheckbox", () => {
                     ["front-uuid"],
                     "default-cb-id",
                     "Default Cardback",
-                    true
+                    true,
+                    // The back follows the default from now on, written with its picture
+                    { usesDefault: true, stillWanted: expect.any(Function) }
                 );
             });
         });
-
-        it("should update linkedBackCard to usesDefaultCardback=true", async () => {
-            (db.cards.get as ReturnType<typeof vi.fn>).mockResolvedValue({
-                uuid: "front-uuid",
-                linkedBackId: "back-uuid",
-            });
-            (db.cards.bulkGet as ReturnType<typeof vi.fn>).mockResolvedValue([{
-                uuid: "front-uuid",
-                linkedBackId: "back-uuid",
-            }]);
-
-            render(<DefaultCardbackCheckbox {...defaultProps} />);
-
-            const checkbox = screen.getByRole("checkbox");
-            fireEvent.click(checkbox);
-
-            await vi.waitFor(() => {
-                expect(db.cards.bulkUpdate).toHaveBeenCalledWith([
-                    { key: "back-uuid", changes: { usesDefaultCardback: true } }
-                ]);
-            });
-        });
-
-
     });
 
     describe("unchecking the checkbox (removing default)", () => {
@@ -183,11 +161,6 @@ describe("DefaultCardbackCheckbox", () => {
                 .mockResolvedValueOnce([
                     { uuid: "front-uuid", linkedBackId: "back-uuid" },
                     { uuid: "front-uuid-2", linkedBackId: "back-uuid-2" }
-                ])
-                // Mock bulkGet for back cards (second call - actually re-fetching front cards)
-                .mockResolvedValueOnce([
-                    { uuid: "front-uuid", linkedBackId: "back-uuid" },
-                    { uuid: "front-uuid-2", linkedBackId: "back-uuid-2" }
                 ]);
 
             render(<DefaultCardbackCheckbox {...defaultProps} />);
@@ -196,19 +169,14 @@ describe("DefaultCardbackCheckbox", () => {
             fireEvent.click(checkbox);
 
             await vi.waitFor(() => {
-                // Check if bulk update was called for front cards (change cardback)
+                // One change for the backs of every selected card
                 expect(undoableChangeCardback).toHaveBeenCalledWith(
                     selectedUuids,
                     "default-cb-id",
                     "Default Cardback",
-                    true
+                    true,
+                    { usesDefault: true, stillWanted: expect.any(Function) }
                 );
-
-                // Check if bulk update was called for back cards (set usesDefaultCardback)
-                expect(db.cards.bulkUpdate).toHaveBeenCalledWith([
-                    { key: "back-uuid", changes: { usesDefaultCardback: true } },
-                    { key: "back-uuid-2", changes: { usesDefaultCardback: true } }
-                ]);
             });
         });
 

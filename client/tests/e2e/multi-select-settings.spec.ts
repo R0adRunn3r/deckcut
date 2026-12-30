@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test('Multi-select Settings Context Menu', async ({ page, browserName }) => {
     test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
 
-    await page.goto('/');
+    await openApp(page);
 
     // Fetch 2 cards
     const decklistInput = page.getByPlaceholder(/1x Sol Ring/);

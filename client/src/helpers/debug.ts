@@ -1,18 +1,9 @@
-/**
- * Debug logging utilities for client.
- * DEBUG is automatically true during `npm run dev` (Vite dev server).
- */
-
-// Disable debug in production OR in test environment
+/** True on the Vite dev server, except in tests. */
 export const DEBUG = import.meta.env.DEV && import.meta.env.MODE !== 'test';
 
 /**
- * Log only in development mode. Use for verbose debugging output.
- * Errors and warnings should use console.error/console.warn directly.
- *
- * We use console.log.bind so the browser console attributes the log
- * to the caller's line number, but inject a dynamic timestamp via
- * a custom object's toString method.
+ * Logs in development only. Bound rather than wrapped, so the console shows the caller's line;
+ * the object's toString gives each call its own timestamp.
  */
 export const debugLog: (...args: unknown[]) => void = DEBUG
     ? console.log.bind(console, "%s", { toString: () => new Date().toISOString() })

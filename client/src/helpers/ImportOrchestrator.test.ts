@@ -4,22 +4,23 @@ import { ImportOrchestrator } from './ImportOrchestrator';
 import * as streamCardsModule from './streamCards';
 import * as undoableActionsModule from './undoableActions';
 import * as importParsers from './importParsers';
-import * as scryfallApiModule from './scryfallApi';
+import * as scryfallApiModule from '@/data/scryfall';
 import * as mpcAutofillApiModule from './mpcAutofillApi';
-import * as cardConverterModule from './cardConverter';
 import { type ImportIntent } from './importParsers';
+import { readForgiving } from '@/games/shared/forgivingList';
 import type { ScryfallCard, CardOption } from '../../../shared/types';
-import type { ResolvedCardData } from './cardConverter';
 
 import * as dbUtilsModule from './dbUtils';
 
 // Mock dependencies that are imported directly by the Orchestrator
-vi.mock('./scryfallApi', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('./scryfallApi')>();
+vi.mock('@/data/scryfall', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/data/scryfall')>();
     return {
         ...actual,
-        fetchCardsMetadataBatch: vi.fn(() => Promise.resolve(new Map())),
+        fetchCardsMetadata: vi.fn(() => Promise.resolve(new Map())),
         fetchCardWithPrints: vi.fn(() => Promise.resolve(undefined)),
+        getCardBySetAndNumber: vi.fn(() => Promise.resolve(null)),
+        fetchTokenParts: vi.fn(() => Promise.resolve([])),
         // Keep other mocks if necessary, or rely on actual implementation for simpler logic
         // But the previous mock was implicit auto-mock? No, it was explicit line 17: vi.mock('./scryfallApi')
         // Which mocks everything as undefined? No, Vitest auto-mocks exports.
@@ -63,26 +64,6 @@ describe('ImportOrchestrator', () => {
         vi.mocked(dbUtilsModule.addRemoteImage).mockImplementation((urls) => Promise.resolve(urls[0] || 'mock_image_id'));
     });
 
-    it('routes preloaded intents to direct DB add', async () => {
-        const addSpy = vi.spyOn(undoableActionsModule, 'undoableAddCards').mockResolvedValue([]);
-        const streamSpy = vi.spyOn(streamCardsModule, 'streamCards').mockResolvedValue({ addedCardUuids: [], totalCardsAdded: 0 });
-
-        const intents: importParsers.ImportIntent[] = [
-            {
-                name: 'Black Lotus',
-                quantity: 1,
-                isToken: false,
-                sourcePreference: 'manual',
-                preloadedData: { name: 'Black Lotus', set: 'lea', number: '1' }
-            }
-        ];
-
-        await ImportOrchestrator.process(intents);
-
-        expect(addSpy).toHaveBeenCalledTimes(1);
-        expect(streamSpy).not.toHaveBeenCalled();
-    });
-
     it('routes localImageId intents to direct DB add', async () => {
         const addSpy = vi.spyOn(undoableActionsModule, 'undoableAddCards').mockResolvedValue([]);
         const streamSpy = vi.spyOn(streamCardsModule, 'streamCards').mockResolvedValue({ addedCardUuids: [], totalCardsAdded: 0 });
@@ -105,7 +86,7 @@ describe('ImportOrchestrator', () => {
                 name: 'My Custom Card',
                 imageId: 'custom_img_123'
             })
-        ]));
+        ]), { step: expect.anything() });
         expect(streamSpy).not.toHaveBeenCalled();
     });
 
@@ -128,11 +109,11 @@ describe('ImportOrchestrator', () => {
             layout: 'transform'
         } as ScryfallCard);
 
-        // We mock fetchCardsMetadataBatch but executeDirect currently doesn't call it for localImageId
+        // We mock fetchCardsMetadata but executeDirect currently doesn't call it for localImageId
         // So this spy verifies the CURRENT broken behavior (it is NOT called)
-        vi.mocked(scryfallApiModule.fetchCardsMetadataBatch).mockResolvedValue(mockMetada);
+        vi.mocked(scryfallApiModule.fetchCardsMetadata).mockResolvedValue(mockMetada);
         // We still want to check if it was called, so we can keep a reference or just check the mocked function
-        const metadataSpy = vi.mocked(scryfallApiModule.fetchCardsMetadataBatch);
+        const metadataSpy = vi.mocked(scryfallApiModule.fetchCardsMetadata);
 
         const intents: importParsers.ImportIntent[] = [
             {
@@ -152,9 +133,103 @@ describe('ImportOrchestrator', () => {
         // Verify fallback image addition was attempted
         // NOTE: Flaky due to Vitest factory mock spying issues. Verified manually via logs.
 
-        // Metadata fetch should happen now
-        expect(metadataSpy).toHaveBeenCalled();
+        // Metadata is fetched by the background image resolution that process() starts
+        await vi.waitFor(() => expect(metadataSpy).toHaveBeenCalled());
         consoleSpy.mockRestore();
+    });
+
+    describe('an uploaded picture named like a card of the first game', () => {
+        const delver = () => new Map([['delver of secrets', {
+            name: 'Delver of Secrets // Insectile Aberration',
+            type_line: 'Creature — Human Wizard',
+            colors: ['U'],
+            card_faces: [
+                { name: 'Delver of Secrets', imageUrl: 'front.jpg' },
+                { name: 'Insectile Aberration', imageUrl: 'back.jpg' },
+            ],
+            layout: 'transform',
+        } as ScryfallCard]]);
+        const upload: importParsers.ImportIntent[] = [
+            { name: 'Delver of Secrets', quantity: 1, isToken: false, localImageId: 'custom_img_123', sourcePreference: 'manual' },
+        ];
+        const settingsFor = (activeTcg: string) => ({
+            preferredArtSource: 'scryfall' as const, globalLanguage: 'en', autoImportTokens: false, projectId: 'test-project-id', activeTcg,
+        });
+        /** What the import wrote on the card after looking its picture up */
+        async function written(activeTcg: string) {
+            vi.spyOn(console, 'warn').mockImplementation(() => { });
+            vi.spyOn(undoableActionsModule, 'undoableAddCards').mockResolvedValue([{ uuid: 'test-uuid', order: 0 } as CardOption]);
+            const metadata = vi.mocked(scryfallApiModule.fetchCardsMetadata);
+            metadata.mockClear();
+            metadata.mockResolvedValue(delver());
+            const { db } = await import('../db');
+            const update = vi.mocked(db.cards.update);
+            update.mockClear();
+            vi.mocked(db.transaction).mockImplementation((async (...args: unknown[]) => (args[args.length - 1] as () => Promise<void>)()) as never);
+            const backs = vi.mocked(dbUtilsModule.createLinkedBackCardsBulk);
+            backs.mockClear();
+
+            await ImportOrchestrator.process(upload, { settings: settingsFor(activeTcg) });
+            await vi.waitFor(() => expect(update).toHaveBeenCalled());
+            return { metadata, changes: update.mock.calls[0][1] as Partial<CardOption>, backs };
+        }
+
+        it('is looked up in a project of the first game, as before', async () => {
+            const { metadata, changes, backs } = await written('mtg');
+            expect(metadata).toHaveBeenCalledWith(['Delver of Secrets']);
+            expect(changes).toMatchObject({ type_line: 'Creature — Human Wizard', colors: ['U'], needsEnrichment: true });
+            await vi.waitFor(() => expect(backs).toHaveBeenCalled());
+        });
+
+        it.each(['pokemon', 'own-game', 'a-later-game'])('is not looked up in a project of %s: no type, colours, tokens or back from the first game', async (game) => {
+            const { metadata, changes, backs } = await written(game);
+            expect(metadata).not.toHaveBeenCalled();
+            expect(changes).toMatchObject({ imageId: 'custom_img_123', needsEnrichment: false });
+            expect(changes).not.toHaveProperty('type_line');
+            expect(changes).not.toHaveProperty('colors');
+            expect(changes).not.toHaveProperty('token_parts');
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            expect(backs).not.toHaveBeenCalled();
+        });
+
+        it('a community picture chosen by its id is still looked up there, whatever the project\'s game: it is a picture of the first game', async () => {
+            vi.spyOn(undoableActionsModule, 'undoableAddCards').mockResolvedValue([{ uuid: 'test-uuid', order: 0 } as CardOption]);
+            const metadata = vi.mocked(scryfallApiModule.fetchCardsMetadata);
+            metadata.mockClear();
+            metadata.mockResolvedValue(delver());
+            await ImportOrchestrator.process(
+                [{ name: 'Delver of Secrets', quantity: 1, isToken: false, mpcId: '1AbCdEfGhIjKlMnOpQrStUvWxYz012345', sourcePreference: 'mpc' }],
+                { settings: settingsFor('pokemon') },
+            );
+            await vi.waitFor(() => expect(metadata).toHaveBeenCalledWith(['Delver of Secrets']));
+        });
+    });
+
+    it('hands each line on as it was read, and what the entries say as it always has', async () => {
+        const streamSpy = vi.spyOn(streamCardsModule, 'streamCards').mockResolvedValue({ addedCardUuids: [], totalCardsAdded: 0 });
+        const text = '4 Sol Ring (C21) 263\n2x Opt lang:fr\nt:Treasure\nSideboard\nDuress';
+        const { lines } = readForgiving(text);
+        await ImportOrchestrator.process(importParsers.parseDeckList(text));
+        await ImportOrchestrator.process(lines.map(importParsers.toIntent));
+
+        const [always, now] = streamSpy.mock.calls.map(([options]) => options.cardInfos);
+        expect(now.map(({ line: _line, ...info }) => info)).toEqual(always.map(({ line: _line, ...info }) => info));
+        expect(now.map((info) => info.line)).toEqual(lines);
+        for (const [i, info] of now.entries()) expect(info.line).toBe(lines[i]);
+        expect(always.every((info) => info.line === undefined)).toBe(true);
+    });
+
+    it('passes on the names that were read with a slip corrected, and the printings that were not there', async () => {
+        vi.spyOn(streamCardsModule, 'streamCards').mockImplementation(async (options) => {
+            options.onCorrected?.({ asked: 'Sol Rnig', name: 'Sol Ring' });
+            options.onPrintingNotFound?.('Opt [XXX-1]');
+            return { addedCardUuids: [], totalCardsAdded: 0 };
+        });
+        const onCorrected = vi.fn();
+        const onPrintingNotFound = vi.fn();
+        await ImportOrchestrator.process([{ name: 'Sol Rnig', quantity: 1, isToken: false }], { onCorrected, onPrintingNotFound });
+        expect(onCorrected.mock.calls).toEqual([[{ asked: 'Sol Rnig', name: 'Sol Ring' }]]);
+        expect(onPrintingNotFound.mock.calls).toEqual([['Opt [XXX-1]']]);
     });
 
     it('routes MPC intents to streamCards with artSource="mpc"', async () => {
@@ -199,130 +274,82 @@ describe('ImportOrchestrator', () => {
         }));
     });
 
-    it('routes mixed batch correctly (Preloaded -> MPC -> Scryfall)', async () => {
+    it('passes a language asked for on the line to the lookup', async () => {
+        const streamSpy = vi.spyOn(streamCardsModule, 'streamCards').mockResolvedValue({ addedCardUuids: [], totalCardsAdded: 0 });
+
+        await ImportOrchestrator.process([
+            { name: 'Sol Ring', quantity: 1, isToken: false, language: 'fr', sourcePreference: 'scryfall' },
+            { name: 'Forest', quantity: 1, isToken: false, sourcePreference: 'scryfall' },
+        ]);
+
+        const { cardInfos } = streamSpy.mock.calls[0][0];
+        expect(cardInfos[0]).toEqual(expect.objectContaining({ name: 'Sol Ring', language: 'fr' }));
+        expect(cardInfos[1].language).toBeUndefined();
+    });
+
+    it('looks entries up in the project\'s game, and an entry that names its own game in that one', async () => {
+        const streamSpy = vi.spyOn(streamCardsModule, 'streamCards').mockResolvedValue({ addedCardUuids: [], totalCardsAdded: 0 });
+
+        await ImportOrchestrator.process([
+            { name: 'Sol Ring', quantity: 1, isToken: false, sourcePreference: 'scryfall' },
+            { name: 'Pikachu', quantity: 2, isToken: false, sourcePreference: 'scryfall', game: 'pokemon' },
+            { name: 'Forest', quantity: 1, isToken: false, sourcePreference: 'scryfall' },
+            { name: 'Gengar', quantity: 1, isToken: false, sourcePreference: 'scryfall', game: 'pokemon' },
+        ]);
+
+        const calls = streamSpy.mock.calls.map(([options]) => ({ tcg: options.tcg, names: options.cardInfos.map((info) => info.name) }));
+        expect(calls).toEqual([
+            { tcg: 'mtg', names: ['Sol Ring', 'Forest'] },
+            { tcg: 'pokemon', names: ['Pikachu', 'Gengar'] },
+        ]);
+    });
+
+    it('routes mixed batch correctly (a known picture -> MPC -> Scryfall)', async () => {
         const addSpy = vi.spyOn(undoableActionsModule, 'undoableAddCards').mockResolvedValue([]);
         const streamSpy = vi.spyOn(streamCardsModule, 'streamCards').mockResolvedValue({ addedCardUuids: [], totalCardsAdded: 0 });
 
         const intents: ImportIntent[] = [
-            { name: 'P1', quantity: 1, isToken: false, preloadedData: { name: 'P1' } },
+            { name: 'P1', quantity: 1, isToken: false, localImageId: 'p1' },
             { name: 'M1', quantity: 1, isToken: false, sourcePreference: 'mpc' },
             { name: 'S1', quantity: 1, isToken: false, sourcePreference: 'scryfall' }
         ] as ImportIntent[];
 
         await ImportOrchestrator.process(intents);
 
-        expect(addSpy).toHaveBeenCalledTimes(1); // Preloaded
+        expect(addSpy).toHaveBeenCalledTimes(1); // The known picture
         expect(streamSpy).toHaveBeenCalledTimes(2); // MPC + Scryfall
         expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ artSource: 'mpc' }));
         expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ artSource: 'scryfall' }));
     });
 
-    describe('resolve', () => {
-        it('resolves using preloadedData directly', async () => {
-            const intent: ImportIntent = {
-                name: 'Preloaded Card',
-                quantity: 1,
-                isToken: false,
-                preloadedData: { name: 'Preloaded Card', set: 'abc', number: '123' }
-            };
-
-            const result = await ImportOrchestrator.resolve(intent, 'test-project');
-
-            expect(result.cardsToAdd).toHaveLength(1);
-            expect(result.cardsToAdd[0]).toEqual(expect.objectContaining({
-                name: 'Preloaded Card',
-                set: 'abc',
-                number: '123'
-            }));
-        });
-
-        it('resolves using MPC ID', async () => {
+    describe('resolveCommunityPicture', () => {
+        const picture = { name: 'MPC Card', quantity: 1, isToken: false, mpcId: 'mpc_123' };
+        const cardData = (card?: Partial<ScryfallCard>) => vi.mocked(scryfallApiModule.fetchCardsMetadata)
+            .mockResolvedValueOnce(new Map(card ? [[card.name!.toLowerCase(), card as ScryfallCard]] : []));
+        beforeEach(() => {
             vi.spyOn(mpcAutofillApiModule, 'getMpcAutofillImageUrl').mockReturnValue('http://mpc.com/image.jpg');
-
-            const intent: ImportIntent = {
-                name: 'MPC Card',
-                quantity: 1,
-                isToken: false,
-                mpcId: 'mpc_123',
-                sourcePreference: 'mpc'
-            };
-
-            const result = await ImportOrchestrator.resolve(intent, 'test-project');
-
-            expect(result.cardsToAdd).toHaveLength(1);
-            expect(result.cardsToAdd[0]).toEqual(expect.objectContaining({
-                name: 'MPC Card',
-                imageId: expect.stringContaining('http://mpc.com/image.jpg'),
-                hasBuiltInBleed: true,
-                needsEnrichment: true  // Default to true for auto-enrichment
-            }));
         });
 
-        it('resolves using Scryfall set/number', async () => {
-            const mockScryfallCard: Partial<ScryfallCard> = { name: 'Scryfall Card', set: 'abc', number: '1' };
-            vi.spyOn(scryfallApiModule, 'fetchCardBySetAndNumber').mockResolvedValue(mockScryfallCard as ScryfallCard);
-
-            const mockResolvedData: ResolvedCardData = {
-                cardsToAdd: [{ name: 'Scryfall Card', set: 'abc', number: '1' }] as ResolvedCardData['cardsToAdd'],
-                backCardTasks: []
-            };
-            vi.spyOn(cardConverterModule, 'convertScryfallToCardOptions').mockResolvedValue(mockResolvedData);
-
-            const intent: ImportIntent = {
-                name: 'Scryfall Card',
-                quantity: 1,
-                isToken: false,
-                set: 'abc',
-                number: '1',
-                sourcePreference: 'scryfall'
-            };
-
-            const result = await ImportOrchestrator.resolve(intent, 'test-project');
-
-            expect(scryfallApiModule.fetchCardBySetAndNumber).toHaveBeenCalledWith('abc', '1');
-            expect(result.cardsToAdd[0]).toEqual(expect.objectContaining({
-                name: 'Scryfall Card'
-            }));
+        it('is a card with the picture and its bleed, waiting for its data when its name brings none', async () => {
+            cardData();
+            const result = await ImportOrchestrator.resolveCommunityPicture(picture, 'test-project');
+            expect(result).toEqual({
+                cardsToAdd: [expect.objectContaining({
+                    name: 'MPC Card', projectId: 'test-project', source: 'mpc', isUserUpload: false,
+                    imageId: expect.stringContaining('http://mpc.com/image.jpg'), hasBuiltInBleed: true, needsEnrichment: true,
+                })],
+                backCardTasks: [],
+            });
         });
 
-        it('resolves using Scryfall search', async () => {
-            const mockScryfallCard: Partial<ScryfallCard> = { name: 'Searched Card', set: 'xyz', number: '99' };
-            vi.spyOn(scryfallApiModule, 'fetchCardWithPrints').mockResolvedValue(mockScryfallCard as ScryfallCard);
-
-            const mockResolvedData: ResolvedCardData = {
-                cardsToAdd: [{ name: 'Searched Card', set: 'xyz', number: '99' }] as ResolvedCardData['cardsToAdd'],
-                backCardTasks: []
-            };
-
-            vi.spyOn(cardConverterModule, 'convertScryfallToCardOptions').mockResolvedValue(mockResolvedData);
-
-            const intent: ImportIntent = {
-                name: 'Searched Card',
-                quantity: 1,
-                isToken: false,
-                sourcePreference: 'scryfall'
-            };
-
-            const result = await ImportOrchestrator.resolve(intent, 'test-project');
-
-            expect(scryfallApiModule.fetchCardWithPrints).toHaveBeenCalledWith('Searched Card', false, true);
-            expect(result.cardsToAdd[0]).toEqual(expect.objectContaining({
-                name: 'Searched Card'
-            }));
-        });
-
-        it('throws error when card not found', async () => {
-            vi.spyOn(scryfallApiModule, 'fetchCardWithPrints').mockResolvedValue(undefined as unknown as ScryfallCard);
-            vi.spyOn(scryfallApiModule, 'fetchCardBySetAndNumber').mockResolvedValue(undefined as unknown as ScryfallCard);
-
-            const intent: ImportIntent = {
-                name: 'Nonexistent Card',
-                quantity: 1,
-                isToken: false,
-                sourcePreference: 'scryfall'
-            };
-
-            await expect(ImportOrchestrator.resolve(intent, 'test-project')).rejects.toThrow('Card not found: Nonexistent Card');
+        it('has the card data its name brings, and a two-faced card its second face as the back, with no bleed of its own', async () => {
+            cardData({
+                name: 'MPC Card', type_line: 'Creature', rarity: 'rare', token_parts: [{ name: 'Rat' }],
+                card_faces: [{ name: 'MPC Card', imageUrl: 'https://cards.scryfall.io/png/front/a/b/1.png' }, { name: 'Other Side', imageUrl: 'https://cards.scryfall.io/png/back/a/b/1.png' }],
+            });
+            const result = await ImportOrchestrator.resolveCommunityPicture(picture, 'test-project');
+            expect(result.cardsToAdd[0]).toMatchObject({ type_line: 'Creature', rarity: 'rare', needs_token: true, needsEnrichment: false });
+            expect(result.backCardTasks).toEqual([{ frontIndex: 0, backImageId: expect.any(String), backName: 'Other Side', source: 'scryfall', hasBuiltInBleed: false }]);
         });
     });
 

@@ -192,6 +192,13 @@ describe('shareHelper', () => {
             expect(result.dpi).toBe(600);
         });
 
+        it('no longer writes extra bleed on backs, even from old settings that still carry it', () => {
+            const old = { twoSidedPrinting: true, twoSidedBackBleedMm: 1 };
+            const result = serializeSettings(old);
+            expect(result.tsp).toBe(true);
+            expect(result).not.toHaveProperty('tbb');
+        });
+
         it('should serialize user preference settings', () => {
             const settings = {
                 autoImportTokens: true,

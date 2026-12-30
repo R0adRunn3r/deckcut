@@ -1,8 +1,3 @@
-/**
- * Unified result types for import operations.
- * Provides consistent error handling across the import pipeline.
- */
-
 import type { ImportIntent } from './importParsers';
 
 export interface ImportSuccess {
@@ -32,16 +27,11 @@ export interface ImportFailure {
 
 export type ImportResult = ImportSuccess | ImportPartialSuccess | ImportError;
 
-/**
- * Type guard for successful imports (full or partial).
- */
+/** True for partial successes too. */
 export function isImportSuccessful(result: ImportResult): result is ImportSuccess | ImportPartialSuccess {
     return result.status === 'success' || result.status === 'partial';
 }
 
-/**
- * Create a success result.
- */
 export function createSuccessResult(cardUuids: string[]): ImportSuccess {
     return {
         status: 'success',
@@ -50,9 +40,6 @@ export function createSuccessResult(cardUuids: string[]): ImportSuccess {
     };
 }
 
-/**
- * Create a partial success result with failures.
- */
 export function createPartialResult(
     cardUuids: string[],
     failures: ImportFailure[]
@@ -65,9 +52,6 @@ export function createPartialResult(
     };
 }
 
-/**
- * Create an error result.
- */
 export function createErrorResult(error: string, retryable = false): ImportError {
     return {
         status: 'error',

@@ -6,27 +6,19 @@ import { useKeyboardShortcutsStore } from "../store/keyboardShortcuts";
 import { useToastStore } from "../store/toast";
 import { db } from "../db";
 
-/**
- * Copy selected card names to clipboard in decklist format (quantity + name)
- * Cards are grouped by name and formatted as "2 Card Name" etc.
- * Returns the number of cards copied.
- */
+/** Copies the cards to the clipboard as a decklist ("2x Name (set) number"). Returns the number of cards copied. */
 async function copySelectedCardNames(uuids: string[]): Promise<number> {
     if (uuids.length === 0) return 0;
 
     try {
-        // Fetch cards from database
         const cards = await db.cards.bulkGet(uuids);
         const validCards = cards.filter((c): c is NonNullable<typeof c> => c != null);
 
-        // Filter out default cardbacks (cards with usesDefaultCardback: true)
-        // But keep custom back cards (like Forest with Swamp on back)
+        // Default card backs are left out; custom backs are kept
         const cardsToExport = validCards.filter(c => !c.usesDefaultCardback);
 
         if (cardsToExport.length === 0) return 0;
 
-        // Group cards by name+set+number and count
-        // Key format: "name|set|number" to ensure unique grouping
         const cardGroups = new Map<string, { name: string; set?: string; number?: string; count: number }>();
         for (const card of cardsToExport) {
             const name = card.name || 'Unknown';
@@ -42,7 +34,6 @@ async function copySelectedCardNames(uuids: string[]): Promise<number> {
             }
         }
 
-        // Format as decklist: "1x Card Name (set) number"
         const lines: string[] = [];
         for (const group of cardGroups.values()) {
             let line = `${group.count}x ${group.name}`;
@@ -56,11 +47,9 @@ async function copySelectedCardNames(uuids: string[]): Promise<number> {
             lines.push(line);
         }
 
-        // Copy to clipboard
         const text = lines.join('\n');
         await navigator.clipboard.writeText(text);
 
-        // Show success toast
         const cardCount = cardsToExport.length;
         useToastStore.getState().showCopyToast(`Copied ${cardCount} card${cardCount !== 1 ? 's' : ''}`);
 
@@ -85,7 +74,6 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
             if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) {
                 return;
             }
-            // Escape key clears selection (no modifier needed)
             if (e.key === "Escape") {
                 const { selectedCards, clearSelection } = useSelectionStore.getState();
                 if (selectedCards.size > 0) {
@@ -95,13 +83,11 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
                 return;
             }
 
-            // F key flips selected cards (no modifier needed)
             if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey) {
                 const { selectedCards, toggleFlip } = useSelectionStore.getState();
                 if (selectedCards.size > 0) {
                     e.preventDefault();
-                    // toggleFlip already handles multi-select internally
-                    // Just call it once with the first selected card
+                    // toggleFlip flips the whole selection when given one of its cards
                     const firstUuid = selectedCards.values().next().value;
                     if (firstUuid) {
                         toggleFlip(firstUuid);
@@ -110,7 +96,6 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
                 return;
             }
 
-            // Use Cmd on macOS, Ctrl on Windows/Linux
             const isMac = navigator.platform.toUpperCase().includes('MAC');
             const modifierActive = isMac ? e.metaKey : e.ctrlKey;
 
@@ -118,22 +103,18 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
                 switch (e.key.toLowerCase()) {
                     case "z":
                         if (e.shiftKey) {
-                            // Redo
                             e.preventDefault();
                             void useUndoRedoStore.getState().redo();
                         } else {
-                            // Undo
                             e.preventDefault();
                             void useUndoRedoStore.getState().undo();
                         }
                         break;
                     case "a":
-                        // Select All
                         e.preventDefault();
                         useSelectionStore.getState().selectAll(uuidsRef.current);
                         break;
                     case "d": {
-                        // Duplicate selected cards as a batch (single undo action)
                         e.preventDefault();
                         const { selectedCards: cardsTodup } = useSelectionStore.getState();
                         if (cardsTodup.size > 0) {
@@ -142,7 +123,6 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
                         break;
                     }
                     case "c": {
-                        // Copy selected card names to clipboard
                         e.preventDefault();
                         const { selectedCards: cardsToCopy } = useSelectionStore.getState();
                         if (cardsToCopy.size > 0) {
@@ -151,13 +131,11 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
                         break;
                     }
                     case "x": {
-                        // Cut: Copy selected card names, then delete cards
                         e.preventDefault();
                         const { selectedCards: cardsToCut, clearSelection: clearForCut } = useSelectionStore.getState();
                         if (cardsToCut.size > 0) {
                             const uuidsArray = Array.from(cardsToCut);
                             void copySelectedCardNames(uuidsArray).then(() => {
-                                // Delete cards after copying (batch operation)
                                 void undoableDeleteCardsBatch(uuidsArray);
                                 clearForCut();
                             });
@@ -166,15 +144,12 @@ export function usePageViewHotkeys(allCardUuids: string[], active: boolean = tru
                     }
                 }
 
-                // Non-letter keys: check e.key directly (not lowercased)
                 if (e.key === "/" || e.key === "\\") {
-                    // Show keyboard shortcuts help
                     e.preventDefault();
                     useKeyboardShortcutsStore.getState().openModal();
                 }
             }
 
-            // Ctrl+Delete or Cmd+Delete - delete selected cards
             if (e.key === "Delete" && modifierActive) {
                 e.preventDefault();
                 const { selectedCards: cardsToDelete, clearSelection } = useSelectionStore.getState();

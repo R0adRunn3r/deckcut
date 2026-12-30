@@ -1,30 +1,32 @@
 /**
- * Cardback Library
- * 
- * Provides a unified source for all available cardback images:
- * - Built-in (from server API)
- * - User-uploaded
- * - MPC-imported
- * 
- * Cardbacks are stored in their own table (db.cardbacks) which persists
- * across card clearing operations. Only explicit deletion removes cardbacks.
+ * Card backs: built-in, uploaded and MPC-imported. They live in their own table (db.cardbacks), so clearing the
+ * cards keeps them.
  */
 
-import { API_BASE } from '../constants';
-import { db } from '../db';
+import { db, type Cardback } from '../db';
 import { debugLog } from './debug';
 import { ImageSource } from '../../../shared/types';
 import type { CardbackSource } from '../../../shared/types';
 import type { MpcAutofillCard } from './mpcAutofillApi';
 import { getMpcAutofillImageUrl, fetchPrebuiltCardbacks } from './mpcAutofillApi';
 import { bucketDpiFromHeight } from './imageProcessing';
+import { BUILT_IN_BLEED_MM, STANDARD_CARD_SIZE } from './cardSize';
+import { SHAPE_EXACT, aspectDeviation, cardAspects } from './cardDimensions';
+import { whenServerKnown } from '../store/serverStatus';
+import { communitySource, ownerOfPicture, sourceInfo } from '../games/descriptions';
+
+/** The name of the source an id or URL belongs to, else of the community source, where shared card backs come from. */
+function sourceNameOf(pictureIdOrUrl: string | undefined): string | undefined {
+    return sourceInfo(ownerOfPicture(pictureIdOrUrl)?.source)?.source.name ?? communitySource()?.name;
+}
 
 export interface CardbackOption {
     id: string;
     name: string;
     imageUrl: string;
-    source: string; // The display name for the source
-    origin: CardbackSource; // The actual origin system ('builtin' | 'uploaded' | 'mpc')
+    /** Display name */
+    source: string;
+    origin: CardbackSource;
     hasBuiltInBleed?: boolean;
     displayBleedWidth?: number;
     dpi?: number;
@@ -33,68 +35,89 @@ export interface CardbackOption {
 }
 
 /**
- * Built-in cardbacks served from the API
- * Images are hosted on the server to reduce client bundle size
+ * Absolute URL of a file in client/public/cardbacks. BASE_URL is './', so it is resolved against the page:
+ * this works in a sub-folder, on the dev server and under Electron's file://.
  */
+export function builtinCardbackUrl(file: string): string {
+    const relative = `${import.meta.env.BASE_URL}cardbacks/${file}`;
+    try {
+        const base = typeof document !== 'undefined' ? document.baseURI : self.location.href;
+        return new URL(relative, base).href;
+    } catch {
+        return relative;
+    }
+}
+
+/** Static files shipped with the client, so they work without a server. The first one stands in for a missing retired one. */
 export const BUILTIN_CARDBACKS: CardbackOption[] = [
     {
-        id: 'cardback_builtin_mtg',
-        name: 'Rose',
-        imageUrl: `${API_BASE}/api/cards/images/cardback/mtg`,
-        source: 'Proxxied',
-        hasBuiltInBleed: false,  // Standard MTG back, no bleed
-        origin: 'builtin',
-    },
-    {
-        id: 'cardback_builtin_proxxied',
-        name: 'Proxxied',
-        imageUrl: `${API_BASE}/api/cards/images/cardback/proxxied`,
-        source: 'Proxxied',
-        hasBuiltInBleed: true,  // Has 1/8" bleed built in
+        id: 'cardback_builtin_deckcut',
+        name: 'Deckcut',
+        imageUrl: builtinCardbackUrl('deckcut.png'),
+        source: 'Deckcut',
+        hasBuiltInBleed: true,
         origin: 'builtin',
     },
     {
         id: 'cardback_builtin_blank',
         name: 'Blank (No Back)',
-        imageUrl: '',  // No image - renders as plain white without cut guides
-        source: 'Proxxied',
-        hasBuiltInBleed: true,  // No guides needed
+        imageUrl: '',  // drawn as plain white without cut guides
+        source: 'Deckcut',
+        hasBuiltInBleed: true,
         origin: 'builtin',
     },
 ];
 
-const BUILTIN_VERSION = 5; // Bump to force re-fetch of built-ins to fix previous corruption
+/** Built-in card backs without a file: only a browser that has the picture stored can use them. */
+export const RETIRED_CARDBACKS: CardbackOption[] = [
+    {
+        id: 'cardback_builtin_mtg',
+        name: 'Rose',
+        imageUrl: '',
+        source: 'Deckcut',
+        hasBuiltInBleed: false,
+        origin: 'builtin',
+    },
+];
 
+/** In library order. */
+export const KNOWN_BUILTIN_CARDBACKS: CardbackOption[] = [...RETIRED_CARDBACKS, ...BUILTIN_CARDBACKS];
 
+const hasPicture = (stored: Cardback | undefined) => !!(stored?.originalBlob || stored?.displayBlob);
 
 /**
- * Track whether builtin cardbacks have been ensured during this session.
- * This avoids redundant database operations on every getAllCardbacks call.
+ * The built-in card back to use for an id: its own, or the Deckcut one in place of a retired card back
+ * whose picture is not stored here. Undefined when the id is not of a built-in one.
  */
+export async function builtinCardbackFor(id: string): Promise<CardbackOption | undefined> {
+    const retired = RETIRED_CARDBACKS.find((cardback) => cardback.id === id);
+    if (!retired) return BUILTIN_CARDBACKS.find((cardback) => cardback.id === id);
+    return hasPicture(await db.cardbacks.get(id)) ? retired : BUILTIN_CARDBACKS[0];
+}
+
+const BUILTIN_VERSION = 6; // bump to make stored built-ins be fetched again
+
 let builtinCardbacksEnsured = false;
 
-
-/**
- * Ensures builtin cardbacks are stored in the cardbacks table.
- * This allows them to be used for creating linked back cards.
- */
+/** Stores the built-in card backs in the table, where linked back cards look them up. */
 export async function ensureBuiltinCardbacksInDb(forceCheck = false): Promise<void> {
     if (builtinCardbacksEnsured && !forceCheck) {
-        // Quick verification: check if ALL builtins exist in DB
         try {
             const ids = BUILTIN_CARDBACKS.map(cb => cb.id);
             const existingItems = await db.cardbacks.bulkGet(ids);
             const allExist = existingItems.every(item => item !== undefined);
             if (allExist) return;
         } catch {
-            // Ignore error, proceed to rebuild
+            // Rebuilt below
         }
         builtinCardbacksEnsured = false;
     }
 
-    for (const cardback of BUILTIN_CARDBACKS) {
+    for (const cardback of KNOWN_BUILTIN_CARDBACKS) {
         try {
             const existing = await db.cardbacks.get(cardback.id);
+            const isRetired = RETIRED_CARDBACKS.includes(cardback);
+            if (isRetired && !hasPicture(existing)) continue;
 
             if (cardback.id === 'cardback_builtin_blank') {
                 if (existing) continue;
@@ -114,8 +137,9 @@ export async function ensureBuiltinCardbacksInDb(forceCheck = false): Promise<vo
                 (existing.displayVersion || 0) < BUILTIN_VERSION;
 
             let blob: Blob;
-            if (existing?.originalBlob && !needsUpdate) {
-                blob = existing.originalBlob;
+            const kept = existing?.originalBlob ?? (isRetired ? existing?.displayBlob : undefined);
+            if (kept && (isRetired || !needsUpdate)) {
+                blob = kept;
             } else {
                 const response = await fetch(cardback.imageUrl);
                 if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${cardback.imageUrl}`);
@@ -123,6 +147,10 @@ export async function ensureBuiltinCardbacksInDb(forceCheck = false): Promise<vo
             }
 
             if (!needsUpdate && existing?.displayBlob) {
+                // Some stored records point to a server URL: only the address is corrected
+                if (!isRetired && existing.sourceUrl !== cardback.imageUrl) {
+                    await db.cardbacks.update(cardback.id, { sourceUrl: cardback.imageUrl });
+                }
                 continue;
             }
 
@@ -132,12 +160,12 @@ export async function ensureBuiltinCardbacksInDb(forceCheck = false): Promise<vo
             await db.cardbacks.put({
                 id: cardback.id,
                 sourceUrl: cardback.imageUrl,
-                originalBlob: blob, // Store the FULL-RES original blob
+                originalBlob: blob,
                 hasBuiltInBleed: cardback.hasBuiltInBleed,
                 source: 'cardback',
                 displayBlob,
                 displayBlobDarkened: displayBlob,
-                displayBleedWidth: cardback.hasBuiltInBleed ? 3.175 : 0,
+                displayBleedWidth: cardback.hasBuiltInBleed ? BUILT_IN_BLEED_MM : 0,
                 exportBlob: undefined,
                 exportBlobDarkened: undefined,
                 displayVersion: BUILTIN_VERSION,
@@ -148,14 +176,10 @@ export async function ensureBuiltinCardbacksInDb(forceCheck = false): Promise<vo
     }
     builtinCardbacksEnsured = true;
 
-    // After ensuring built-ins, trigger a background sync of the MPC library if it's missing
     void syncMpcCardbackLibrary();
 }
 
-/**
- * Syncs the MPC cardback library metadata into the local database.
- * This allows for offline browsing of available cardbacks with on-demand image loading.
- */
+/** Stores the metadata of the MPC card backs, so they can be browsed offline; images load on demand. */
 export async function syncMpcCardbackLibrary(force = false): Promise<void> {
     try {
         const mpcCount = await db.cardbacks.filter(cb => cb.id.startsWith('cardback_mpc_')).count();
@@ -170,7 +194,7 @@ export async function syncMpcCardbackLibrary(force = false): Promise<void> {
             const ids = entries.map(([identifier]) => `cardback_mpc_${identifier}`);
             const existingItems = await db.cardbacks.bulkGet(ids);
 
-            const toPut: import('../db').Cardback[] = [];
+            const toPut: Cardback[] = [];
 
             for (let i = 0; i < entries.length; i++) {
                 const [identifier, card] = entries[i];
@@ -190,7 +214,6 @@ export async function syncMpcCardbackLibrary(force = false): Promise<void> {
                         exportDpi: card.dpi,
                     });
                 } else {
-                    // Update metadata for existing entries if missing
                     let needsUpdate = false;
                     const updated = { ...existing };
 
@@ -222,14 +245,19 @@ export async function syncMpcCardbackLibrary(force = false): Promise<void> {
 
 async function generateCardbackDisplayBlob(blob: Blob, options: { isHighRes?: boolean } = {}): Promise<Blob> {
     const bitmap = await createImageBitmap(blob);
-    // Standard card: 63x88mm. Bleed card: 69.35x94.35mm.
-    const isProbablyBleed = (Math.abs((bitmap.width / bitmap.height) - (69.35 / 94.35)) < 0.01);
+    // A standard card at about 300 dpi: 744 x 1039 px, or 820 x 1115 px with 1/8 inch of bleed.
+    // A picture of another shape gets the same width and keeps its own proportions.
+    const shapes = cardAspects(STANDARD_CARD_SIZE);
+    const aspect = bitmap.width / bitmap.height;
+    const isProbablyBleed = (Math.abs(aspect - shapes.withBleed) < 0.01);
 
-    // Scale factor: 300 DPI (1.0) or 600 DPI (2.0)
     const scale = options.isHighRes ? 2.0 : 1.0;
 
     const targetWidth = Math.round((isProbablyBleed ? 820 : 744) * scale);
-    const targetHeight = Math.round((isProbablyBleed ? 1115 : 1039) * scale);
+    const standardShape = aspectDeviation(aspect, isProbablyBleed ? shapes.withBleed : shapes.card) <= SHAPE_EXACT;
+    const targetHeight = standardShape
+        ? Math.round((isProbablyBleed ? 1115 : 1039) * scale)
+        : Math.max(1, Math.round(targetWidth * bitmap.height / bitmap.width));
 
     const canvas = document.createElement('canvas');
     canvas.width = targetWidth;
@@ -240,18 +268,16 @@ async function generateCardbackDisplayBlob(blob: Blob, options: { isHighRes?: bo
         return blob;
     }
 
-    // Use stepped downsampling for better quality when scaling down significantly
+    // Halved in steps: one large reduction aliases
     let curWidth = bitmap.width;
     let curHeight = bitmap.height;
 
-    // Create temporary canvases for intermediate steps
     const tempCanvas1 = document.createElement('canvas');
     const tempCtx1 = tempCanvas1.getContext('2d');
     const tempCanvas2 = document.createElement('canvas');
     const tempCtx2 = tempCanvas2.getContext('2d');
 
     if (!tempCtx1 || !tempCtx2) {
-        // Fallback to single step if temp canvas fails
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.filter = 'blur(0.4px)';
@@ -261,7 +287,6 @@ async function generateCardbackDisplayBlob(blob: Blob, options: { isHighRes?: bo
         let activeCanvas = tempCanvas1;
         let activeCtx = tempCtx1;
 
-        // Step down until we are close to target (within 2x)
         while (curWidth > targetWidth * 2) {
             curWidth = Math.floor(curWidth * 0.5);
             curHeight = Math.floor(curHeight * 0.5);
@@ -280,7 +305,6 @@ async function generateCardbackDisplayBlob(blob: Blob, options: { isHighRes?: bo
 
             activeCtx.drawImage(drawSource, 0, 0, curWidth, curHeight);
 
-            // For the next step, use the intermediate result
             drawSource = activeCanvas;
             if (activeCanvas === tempCanvas1) {
                 activeCanvas = tempCanvas2;
@@ -291,7 +315,6 @@ async function generateCardbackDisplayBlob(blob: Blob, options: { isHighRes?: bo
             }
         }
 
-        // Final draw to target canvas
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         if (drawSource === bitmap) {
@@ -314,7 +337,6 @@ export async function ingestMpcCardback(card: MpcAutofillCard): Promise<string> 
     const id = `cardback_mpc_${card.identifier}`;
     const existing = await db.cardbacks.get(id);
 
-    // If it's already fully ingested with blobs, check if we need to update metadata
     if (existing?.originalBlob && existing?.displayBlob) {
         if (!existing.mpcSource && card.sourceName) {
             await db.cardbacks.update(id, {
@@ -326,6 +348,9 @@ export async function ingestMpcCardback(card: MpcAutofillCard): Promise<string> 
         return id;
     }
 
+    if (!(await whenServerKnown())) {
+        throw new Error(`${sourceNameOf(card.identifier) ?? 'These'} card backs need the Deckcut server.`);
+    }
     const url = getMpcAutofillImageUrl(card.identifier, 'full');
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
@@ -343,7 +368,7 @@ export async function ingestMpcCardback(card: MpcAutofillCard): Promise<string> 
         source: ImageSource.Cardback,
         displayBlob,
         displayBlobDarkened: displayBlob,
-        displayBleedWidth: 3.175,
+        displayBleedWidth: BUILT_IN_BLEED_MM,
         mpcSource: card.sourceName,
         tags: card.tags,
         exportDpi: card.dpi,
@@ -351,13 +376,46 @@ export async function ingestMpcCardback(card: MpcAutofillCard): Promise<string> 
     return id;
 }
 
-// Cache for active blob URLs to prevent redundant creation/revocation
-const cardbackUrlCache = new Map<string, string>();
+/** Card backs whose full picture usableCardback has requested: once per session */
+const askedFor = new Set<string>();
 
 /**
- * Invalidates the cached URL for a given cardback ID.
- * Call this when a cardback is updated or deleted.
+ * Resolves a card back id from a share link or an order file; an MPC one is added to the library when missing.
+ * The returned id and name are those to store: they can be of another card back (builtinCardbackFor).
+ * Null for an id from another user's uploads, whose picture is only on their device.
  */
+export async function usableCardback(id: string, name: string): Promise<{ id: string; name: string; hasBuiltInBleed: boolean } | null> {
+    const builtin = await builtinCardbackFor(id);
+    if (builtin) return { id: builtin.id, name: builtin.id === id ? name : builtin.name, hasBuiltInBleed: builtin.hasBuiltInBleed ?? false };
+
+    const existing = await db.cardbacks.get(id);
+    if (id.startsWith('cardback_mpc_')) {
+        const identifier = id.replace('cardback_mpc_', '');
+        if (!existing) {
+            await db.cardbacks.put({
+                id,
+                sourceUrl: getMpcAutofillImageUrl(identifier, 'large'),
+                displayName: name,
+                hasBuiltInBleed: true,
+                source: ImageSource.Cardback,
+                displayVersion: 1,
+            });
+        }
+        if (!existing?.originalBlob && !askedFor.has(id)) {
+            askedFor.add(id);
+            void ingestMpcCardback({
+                identifier, name: existing?.displayName ?? name, sourceName: existing?.mpcSource ?? '', tags: existing?.tags ?? [], dpi: existing?.exportDpi ?? 0,
+                smallThumbnailUrl: '', mediumThumbnailUrl: '', source: '', extension: '', size: 0,
+            }).catch((error) => console.warn(`[CardbackLib] Could not fetch the card back ${id}:`, error));
+        }
+        return { id, name, hasBuiltInBleed: true };
+    }
+    return existing ? { id, name, hasBuiltInBleed: existing.hasBuiltInBleed ?? false } : null;
+}
+
+const cardbackUrlCache = new Map<string, string>();
+
+/** Must be called when a card back is updated or deleted. */
 export function invalidateCardbackUrl(id: string) {
     const url = cardbackUrlCache.get(id);
     if (url) {
@@ -366,63 +424,44 @@ export function invalidateCardbackUrl(id: string) {
     }
 }
 
-/**
- * Revokes all cached blob URLs and clears the cache.
- * Call this during app cleanup, when clearing all cards, or when unmounting.
- * Prevents memory leaks from accumulated blob URLs.
- */
 export function revokeAllCardbackUrls(): void {
     cardbackUrlCache.forEach(url => URL.revokeObjectURL(url));
     cardbackUrlCache.clear();
 }
 
-/**
- * Resets cardback state for testing purposes.
- * Revokes all cached URLs and clears the ensured flag.
- */
+/** For tests. */
 export function _resetCardbackState(): void {
     revokeAllCardbackUrls();
     builtinCardbacksEnsured = false;
 }
 
-/**
- * Get all available cardbacks from the cardbacks table.
- * Returns built-in cardbacks plus any user-uploaded or MPC-imported cardbacks.
- */
 export async function getAllCardbacks(): Promise<CardbackOption[]> {
-    // Ensure builtin cardbacks are in the database
     await ensureBuiltinCardbacksInDb();
 
-    // Fetch all cardbacks from database
-    const cardbackImages = await db.cardbacks.toArray();
+    const cardbackImages = (await db.cardbacks.toArray())
+        .filter(img => hasPicture(img) || !RETIRED_CARDBACKS.some(b => b.id === img.id));
 
-    // Map database cardbacks to CardbackOption
     const cardbackOptions: CardbackOption[] = await Promise.all(cardbackImages.map(async img => {
-        // Check if this is a builtin cardback
-        const builtinInfo = BUILTIN_CARDBACKS.find(b => b.id === img.id);
+        const builtinInfo = KNOWN_BUILTIN_CARDBACKS.find(b => b.id === img.id);
 
-        // Name priority: builtin name > custom displayName > last segment of sourceUrl > default
         const name = builtinInfo?.name
             || img.displayName
             || img.sourceUrl?.split('/').pop()
             || 'Uploaded Cardback';
 
-        // hasBuiltInBleed priority: image record override > builtin default > fallback false for uploaded
         const hasBuiltInBleed = img.hasBuiltInBleed ?? builtinInfo?.hasBuiltInBleed ?? false;
 
-        // Determine DPI
-        // Use the explicitly saved exportDpi (which holds the original image DPI), then fallback to displayDpi
+        // On a card back, exportDpi holds the resolution of the original image
         let dpi = img.exportDpi || img.displayDpi;
         if (!dpi && img.id !== 'cardback_builtin_blank') {
             if (builtinInfo) {
-                dpi = Infinity; // Proxxied/Builtin highest quality
+                dpi = Infinity; // passes every resolution filter
             } else if (img.originalBlob) {
                 try {
                     const bitmap = await createImageBitmap(img.originalBlob);
                     dpi = bucketDpiFromHeight(bitmap.height);
                     bitmap.close();
 
-                    // Fire-and-forget save to DB so we don't calculate again
                     db.cardbacks.update(img.id, { exportDpi: dpi }).catch(console.error);
                 } catch (e) {
                     console.error(`[CardbackLib] Failed to determine DPI for ${img.id}:`, e);
@@ -436,21 +475,17 @@ export async function getAllCardbacks(): Promise<CardbackOption[]> {
         if (isMpc) {
             const identifier = img.id.replace('cardback_mpc_', '');
             imageUrl = getMpcAutofillImageUrl(identifier, 'large');
-            // Cleanup legacy blob from cache if it somehow got in there
             if (cardbackUrlCache.has(img.id)) {
                 URL.revokeObjectURL(cardbackUrlCache.get(img.id)!);
                 cardbackUrlCache.delete(img.id);
             }
         } else if (cardbackUrlCache.has(img.id)) {
-            // debugLog(`[CardbackLib] Cache hit for ${img.id}`); // Mute the noisy cache hits
             imageUrl = cardbackUrlCache.get(img.id)!;
         } else {
             if (img.displayBlob) {
-                // debugLog(`[CardbackLib] Creating new Blob URL for ${img.id}`);
                 imageUrl = URL.createObjectURL(img.displayBlob);
                 cardbackUrlCache.set(img.id, imageUrl);
             } else if (img.originalBlob) {
-                // debugLog(`[CardbackLib] Creating new Blob URL for ${img.id}`);
                 imageUrl = URL.createObjectURL(img.originalBlob);
                 cardbackUrlCache.set(img.id, imageUrl);
             } else {
@@ -460,15 +495,16 @@ export async function getAllCardbacks(): Promise<CardbackOption[]> {
 
         const origin: CardbackSource = builtinInfo ? 'builtin' : img.id.startsWith('cardback_mpc_') ? 'mpc' : 'uploaded';
 
-        // Use the saved MPC source (artist name) if available.
-        // For legacy ingested cards where mpcSource wasn't saved, we might need to re-fetch or just use a fallback.
-        // But for all new cards, img.mpcSource will be the correct artist name (e.g. "JohnPrime").
+        // mpcSource is the contributor's name, such as "JohnPrime"; some stored records lack it
         let sourceDisplayName = img.mpcSource;
 
         if (!sourceDisplayName) {
-            if (origin === 'builtin') sourceDisplayName = 'Proxxied';
+            if (origin === 'builtin') sourceDisplayName = 'Deckcut';
             else if (origin === 'uploaded') sourceDisplayName = 'My Uploads';
-            else sourceDisplayName = 'MPC (Saved)'; // Legacy fallback
+            else {
+                const sourceName = sourceNameOf(img.sourceUrl ?? img.id);
+                sourceDisplayName = sourceName ? `${sourceName} (saved)` : 'Saved';
+            }
         }
 
         return {
@@ -485,21 +521,16 @@ export async function getAllCardbacks(): Promise<CardbackOption[]> {
         };
     }));
 
-    // Sort: builtins first in defined order, then user-uploaded alphabetically
-    const priorityOrder = ['cardback_builtin_mtg', 'cardback_builtin_proxxied', 'cardback_builtin_blank'];
+    const priorityOrder = KNOWN_BUILTIN_CARDBACKS.map(b => b.id);
     return cardbackOptions.sort((a, b) => {
         const aIndex = priorityOrder.indexOf(a.id);
         const bIndex = priorityOrder.indexOf(b.id);
 
-        // Both are priority items - sort by priority order
         if (aIndex !== -1 && bIndex !== -1) {
             return aIndex - bIndex;
         }
-        // Only a is priority - a comes first
         if (aIndex !== -1) return -1;
-        // Only b is priority - b comes first
         if (bIndex !== -1) return 1;
-        // Neither is priority - sort alphabetically
         return a.name.localeCompare(b.name);
     });
 }

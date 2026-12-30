@@ -7,9 +7,8 @@ type CardEditorModalData = {
     image: Image | null;
     backCard?: CardOption;
     backImage?: Image | null;
-    /** UUIDs of all cards to apply overrides to (for multi-select edit) */
+    /** All cards the overrides apply to */
     selectedCardUuids?: string[];
-    /** Which face to show initially */
     initialFace?: 'front' | 'back';
 };
 
@@ -19,9 +18,8 @@ export type CardEditorModalStore = {
     image: Image | null;
     backCard: CardOption | undefined;
     backImage: Image | null | undefined;
-    /** UUIDs of all cards to apply overrides to (for multi-select edit) */
+    /** All cards the overrides apply to */
     selectedCardUuids: string[];
-    /** Which face to show initially */
     initialFace: 'front' | 'back';
     openModal: (data: CardEditorModalData) => void;
     closeModal: () => void;

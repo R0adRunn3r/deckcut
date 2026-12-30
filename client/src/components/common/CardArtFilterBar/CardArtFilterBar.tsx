@@ -3,28 +3,19 @@ import {
   type MpcFilterProps,
 } from "./MpcFilterBar";
 import {
-  ScryfallFilterBar,
-  type ScryfallFilterProps,
-} from "./ScryfallFilterBar";
-import {
-  PokemonFilterBar,
-  type PokemonFilterProps,
-} from "./PokemonFilterBar";
+  CatalogueFilterBar,
+  type CatalogueFilterProps,
+} from "./CatalogueFilterBar";
 import { UploadLibraryFilterBar, type UploadLibraryFilterProps } from "./UploadLibraryFilterBar";
 import { CardbackFilterBar, type CardbackFilterProps } from "./CardbackFilterBar";
 
-export type { MpcFilterProps, ScryfallFilterProps, PokemonFilterProps, UploadLibraryFilterProps, CardbackFilterProps };
+export type { MpcFilterProps, CatalogueFilterProps, UploadLibraryFilterProps, CardbackFilterProps };
 export type CardArtFilterBarProps =
   | MpcFilterProps
-  | ScryfallFilterProps
-  | PokemonFilterProps
+  | CatalogueFilterProps
   | UploadLibraryFilterProps
   | CardbackFilterProps;
 
-/**
- * Unified filter bar for MPC, Scryfall, Pokemon/TCGdex, and Upload Library.
- * Delegates to specific sub-components based on `mode`.
- */
 export function CardArtFilterBar(props: CardArtFilterBarProps) {
   const { mode } = props;
 
@@ -32,12 +23,8 @@ export function CardArtFilterBar(props: CardArtFilterBarProps) {
     return <MpcFilterBar {...(props as MpcFilterProps)} />;
   }
 
-  if (mode === "scryfall") {
-    return <ScryfallFilterBar {...(props as ScryfallFilterProps)} />;
-  }
-
-  if (mode === "pokemon") {
-    return <PokemonFilterBar {...(props as PokemonFilterProps)} />;
+  if (mode === "catalogue") {
+    return <CatalogueFilterBar {...(props as CatalogueFilterProps)} />;
   }
 
   if (mode === "upload-library") {

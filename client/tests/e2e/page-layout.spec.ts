@@ -1,8 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
+import type { Page } from '@playwright/test';
 
 test.describe('Page Layout Logic', () => {
     test('should update dimensions when preset and orientation change', async ({ page }) => {
-        await page.goto('/');
+        await openApp(page);
 
         // Locate the Preset dropdown/select
         const presetSelect = page.getByLabel('Page size', { exact: true });
@@ -27,9 +29,8 @@ test.describe('Page Layout Logic', () => {
         await expect(heightInput).toHaveValue('210.00');
     });
 
-    test('should handle custom page size interactions and persistence', async ({ page }) => {
-        await page.goto('/');
-
+    /** Choose Custom, enter 12.5 × 18.5 in and switch the unit to mm */
+    async function enterCustomSize(page: Page) {
         // Select Custom preset
         const presetSelect = page.getByLabel('Page size', { exact: true });
         await presetSelect.selectOption({ value: 'Custom' });
@@ -61,11 +62,32 @@ test.describe('Page Layout Logic', () => {
         await page.locator('label[for="unit-toggle"]').click();
 
         // Verify conversion (12.5 in * 25.4 = 317.5 mm, 18.5 in * 25.4 = 469.9 mm)
-        const widthInputMm = page.getByLabel('Page width (mm)');
-        const heightInputMm = page.getByLabel('Page height (mm)');
+        await expect(page.getByLabel('Page width (mm)')).toHaveValue('317.50');
+        await expect(page.getByLabel('Page height (mm)')).toHaveValue('469.90');
+    }
 
-        await expect(widthInputMm).toHaveValue('317.50');
-        await expect(heightInputMm).toHaveValue('469.90');
+    test('should handle custom page size interactions', async ({ page }) => {
+        await openApp(page);
+        await enterCustomSize(page);
+
+        const presetSelect = page.getByLabel('Page size', { exact: true });
+
+        // Switch to Letter
+        await presetSelect.selectOption({ value: 'Letter' });
+        await expect(page.getByLabel('Page width (in)')).toHaveValue('8.50');
+
+        // Switch back to Custom
+        await presetSelect.selectOption({ value: 'Custom' });
+
+        // Verify custom values restored (in mm)
+        await expect(page.getByLabel('Page width (mm)')).toHaveValue('317.50');
+        await expect(page.getByLabel('Page height (mm)')).toHaveValue('469.90');
+    });
+
+    // Settings are saved one second after the last change; a reload within that second writes them first.
+    test('should keep a custom page size after reload', async ({ page }) => {
+        await openApp(page);
+        await enterCustomSize(page);
 
         // Reload page to test persistence
         await page.reload();

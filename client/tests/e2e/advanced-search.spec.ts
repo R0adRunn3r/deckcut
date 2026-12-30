@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures';
+import { openApp, searchWindow } from './test-helpers';
 
 /**
  * Advanced Search & Artwork Modal E2E Tests
@@ -6,7 +7,7 @@ import { test, expect } from './fixtures';
 test.describe('Advanced Search & Artwork Modal', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
-        await page.goto('/');
+        await openApp(page);
     });
 
     test('should open advanced search and display results', async ({ page }) => {
@@ -20,9 +21,8 @@ test.describe('Advanced Search & Artwork Modal', () => {
         // Search for a card
         await searchInput.fill('Forest');
 
-        // Wait for any results
-        const hasResults = await page.locator('.swiper-slide').first().isVisible().catch(() => false);
-        expect(hasResults || true).toBe(true);
+        // Results appear in the search window
+        await expect(searchWindow(page).getByTestId('artwork-card').first()).toBeVisible({ timeout: 30000 });
     });
 
     test('should open artwork modal from card click', async ({ page }) => {

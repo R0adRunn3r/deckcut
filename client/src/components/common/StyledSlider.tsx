@@ -1,7 +1,3 @@
-/**
- * StyledSlider - Slider with label, value input, and double-click reset
- */
-
 import { memo, useState, useEffect } from 'react';
 import { AutoTooltip } from './AutoTooltip';
 
@@ -14,13 +10,13 @@ interface StyledSliderProps {
     step?: number;
     displayValue?: string;
     defaultValue?: number;
-    /** Multiplier used when displayValue shows percentage (e.g., 100 for values like 0.5 shown as "50%") */
+    /** Typed values are divided by this: 100 when 0.5 is shown as "50%" */
     displayMultiplier?: number;
-    /** Step to use for input field (defaults to step if not provided) */
+    /** Sets the decimals shown in the text field; defaults to `step` */
     inputStep?: number;
-    /** Whether to allow input values outside min/max range */
+    /** Accept typed values outside min and max */
     allowOutOfRange?: boolean;
-    /** Optional hint text to display in an AutoTooltip */
+    /** Tooltip text */
     hint?: string;
     disabled?: boolean;
 }
@@ -42,17 +38,15 @@ export const StyledSlider = memo(function StyledSlider({
 }: StyledSliderProps) {
     const effectiveInputStep = inputStep ?? step;
 
-    // Local state for text input to allow free typing
+    // The text being typed; committed on blur or Enter
     const [inputValue, setInputValue] = useState(displayValue ?? value.toFixed(effectiveInputStep < 1 ? 3 : 0));
     const [isEditing, setIsEditing] = useState(false);
 
-    // Sync input value when external value changes (but not while editing)
     useEffect(() => {
         if (!isEditing) {
-            // Determine decimal places based on step size
             const decimalPlaces = (effectiveInputStep.toString().split('.')[1] || '').length;
             const formattedValue = value.toFixed(decimalPlaces);
-            // Remove trailing zeros if it has a decimal point to avoid "1.500" for "1.5"
+            // "1.5", not "1.500"
             const cleanFormatted = formattedValue.includes('.') ? parseFloat(formattedValue).toString() : formattedValue;
 
             setInputValue(displayValue ?? cleanFormatted);
@@ -66,7 +60,6 @@ export const StyledSlider = memo(function StyledSlider({
     };
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        // Just update local state, don't call onChange yet
         setInputValue(e.target.value);
     };
 
@@ -79,19 +72,15 @@ export const StyledSlider = memo(function StyledSlider({
         const parsed = parseFloat(cleanValue);
 
         if (!isNaN(parsed)) {
-            // Convert from display value to actual value
             const actualValue = parsed / displayMultiplier;
 
-            // Clamp to min/max unless allowed out of range
             const clamped = allowOutOfRange
                 ? actualValue
                 : Math.max(min, Math.min(max, actualValue));
 
             onChange(clamped);
         } else if (defaultValue !== undefined) {
-            // Reset to default on invalid input? Or just revert? 
-            // Better to just revert to current prop value via effect, 
-            // but we need to toggle editing off first.
+            // Invalid input: the effect restores the current value once editing ends
         }
         setIsEditing(false);
     };
@@ -112,7 +101,6 @@ export const StyledSlider = memo(function StyledSlider({
         } else if (e.key === 'Escape') {
             e.preventDefault();
             setIsEditing(false);
-            // Revert will happen in useEffect
             (e.target as HTMLInputElement).blur();
         }
     };
@@ -132,7 +120,7 @@ export const StyledSlider = memo(function StyledSlider({
                     onBlur={handleInputBlur}
                     onKeyDown={handleInputKeyDown}
                     disabled={disabled}
-                    className="font-mono text-gray-500 dark:text-gray-400 bg-gray-200 dark:bg-gray-600 px-1.5 py-0.5 rounded w-16 text-right text-xs border-0 outline-none focus:ring-1 focus:ring-blue-500"
+                    className="font-mono text-gray-500 dark:text-gray-300 bg-gray-200 dark:bg-gray-600 px-1.5 py-0.5 rounded w-16 text-right text-xs border-0 outline-none focus:ring-1 focus:ring-blue-500"
                 />
             </div>
             <input

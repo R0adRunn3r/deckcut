@@ -14,6 +14,12 @@ const mockState = vi.hoisted(() => ({
     cardSpacingMm: 0,
     cardPositionX: 0,
     cardPositionY: 0,
+    cardWidthMm: 63,
+    cardHeightMm: 88,
+    cardCornerRadiusMm: 2.5,
+    cardSizeUnit: 'mm' as 'mm' | 'in',
+    pictureFit: 'fill' as 'fill' | 'whole',
+    bleedFill: 'extend',
     useCustomBackOffset: false,
     cardBackPositionX: 0,
     cardBackPositionY: 0,
@@ -29,6 +35,12 @@ const mockSetters = vi.hoisted(() => ({
     setCardBackPositionX: vi.fn(),
     setCardBackPositionY: vi.fn(),
     setDpi: vi.fn(),
+    setPictureFit: vi.fn(),
+}));
+
+const otherShape = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/components/CardSize/useOtherShapeCount', () => ({
+    useOtherShapeCount: () => otherShape.count,
 }));
 
 vi.mock('@/store/settings', () => ({
@@ -89,6 +101,24 @@ describe('CardSection', () => {
         vi.clearAllMocks();
         mockState.dpi = 600;
         mockState.cardSpacingMm = 0;
+        otherShape.count = 0;
+    });
+
+    describe('pictures of another shape', () => {
+        it('is not there while every picture is the shape of the card', () => {
+            render(<CardSection />);
+            expect(screen.queryByText('Pictures of another shape')).toBeNull();
+            expect(screen.queryByRole('radiogroup')).toBeNull();
+        });
+
+        it('comes first in the section while some pictures are another shape', () => {
+            otherShape.count = 2;
+            render(<CardSection />);
+            const heading = screen.getByText('Pictures of another shape');
+            expect(heading.compareDocumentPosition(screen.getByText('Card Spacing (mm)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(screen.getByText('2 pictures have a different shape from this card (63 × 88 mm).')).toBeDefined();
+            expect(screen.getByRole('radio', { name: /Fill the card/ })).toBeChecked();
+        });
     });
 
     describe('rendering', () => {
@@ -132,21 +162,16 @@ describe('CardSection', () => {
     });
 
     describe('back card offset', () => {
-        it('should show back offset inputs when checkbox is checked', () => {
-            // Initial state: custom offset false
-            mockState.useCustomBackOffset = false;
-            const { rerender } = render(<CardSection />);
-
-            expect(screen.queryByText('Back Horizontal')).toBeNull();
-
-            // Toggle checkbox (simulated by updating mock state and rerendering, 
-            // since we don't have a full userEvent setup here for the controlled component mocked state interaction)
-            // In a real integration test we would click, but here we test the conditional rendering logic
+        // "Separate Back Offset" and the "Card Back Alignment Tool" moved to Two-Sided Printing,
+        // "Fine-tune by hand" (tested in components/TwoSided/panel/FineTune.test.tsx)
+        it('no longer holds the back offsets, and says where they are', () => {
             mockState.useCustomBackOffset = true;
-            rerender(<CardSection />);
-
-            expect(screen.getByText('Back Horizontal')).toBeDefined();
-            expect(screen.getByText('Back Vertical')).toBeDefined();
+            render(<CardSection />);
+            expect(screen.queryByText('Separate Back Offset')).toBeNull();
+            expect(screen.queryByText('Back Horizontal')).toBeNull();
+            expect(screen.queryByText(/Alignement Tool/)).toBeNull();
+            expect(screen.getByText(/The back offsets are in/)).toHaveTextContent('The back offsets are in Two-Sided Printing, under Fine-tune by hand.');
+            expect(screen.getByRole('button', { name: 'Two-Sided Printing' })).toBeDefined();
         });
     });
 });

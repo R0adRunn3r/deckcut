@@ -11,11 +11,7 @@ export interface SourceBleedInputProps {
     className?: string;
 }
 
-/**
- * A specialized input for configuring Source Bleed Amount.
- * Handles display unit state internally, exposing always-mm values to the parent.
- * Includes a help tooltip explaining the concept.
- */
+/** The bleed an image already has, in the unit the user chooses; the parent always gets millimetres. */
 export function SourceBleedInput({
     valueMm,
     onChangeMm,
@@ -25,8 +21,6 @@ export function SourceBleedInput({
 }: SourceBleedInputProps) {
     const [unit, setUnit] = useState<'mm' | 'in'>('mm');
 
-    // Calculate display value based on current unit
-    // We round to avoid floating point ugliness in the input
     const displayValue = unit === 'in'
         ? parseFloat((valueMm / CONSTANTS.MM_PER_IN).toFixed(3))
         : parseFloat(valueMm.toFixed(3));
@@ -34,7 +28,6 @@ export function SourceBleedInput({
     const handleValueChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const newValue = parseFloat(e.target.value) || 0;
 
-        // Convert input value back to mm for the parent
         const valueInMm = unit === 'in'
             ? newValue * CONSTANTS.MM_PER_IN
             : newValue;

@@ -1,34 +1,25 @@
-/**
- * ResponsiveModal - A responsive modal component with mobile-friendly layouts
- *
- * Features:
- * - Centered on desktop (lg+), near full-screen on mobile
- * - Optional side-by-side layout on mobile landscape
- * - Backdrop blur and click-outside-to-close
- * - Portal rendering to document body
- */
-import { useCallback, useEffect } from 'react';
+import { useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useWindowFocus } from '@/hooks/useWindowFocus';
 
 export interface ResponsiveModalProps {
-    /** Whether the modal is visible */
     isOpen: boolean;
-    /** Called when modal should close (backdrop click, escape key, close button) */
+    /** Called on a backdrop click, Escape or the close button */
     onClose: () => void;
-    /** Modal content */
     children: ReactNode;
-    /** Modal title shown in header (optional if using custom header) */
     title?: ReactNode;
-    /** Use side-by-side layout on mobile landscape (header becomes sidebar) */
+    /** On a phone in landscape, lay the header out as a sidebar */
     mobileLandscapeSidebar?: boolean;
-    /** Additional className for the modal container */
     className?: string;
-    /** Custom header content (replaces default title/close button) */
+    /** Replaces the default title and close button */
     header?: ReactNode;
-    /** Z-index for the modal (default: z-10000) */
     zIndex?: 'z-10000' | 'z-100000' | 'z-200000';
+    /** Accessible name, needed when there is no text `title` */
+    label?: string;
+    /** Element to focus on close; defaults to the one focused on open, also when it returns null */
+    returnFocusTo?: () => HTMLElement | null;
 }
 
 export function ResponsiveModal({
@@ -40,23 +31,12 @@ export function ResponsiveModal({
     className = '',
     header,
     zIndex = 'z-10000',
+    label,
+    returnFocusTo,
 }: ResponsiveModalProps) {
-    // Handle escape key to close
-    useEffect(() => {
-        if (!isOpen) return;
+    const windowRef = useRef<HTMLDivElement>(null);
+    useWindowFocus(windowRef, isOpen, { onEscape: onClose, returnFocusTo });
 
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                onClose();
-            }
-        };
-
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, onClose]);
-
-    // Handle backdrop click
     const handleBackdropClick = useCallback((e: React.MouseEvent) => {
         if (e.target === e.currentTarget) {
             onClose();
@@ -65,17 +45,12 @@ export function ResponsiveModal({
 
     if (!isOpen) return null;
 
-    // Build container classes
     const containerClasses = [
-        // Base styles
         'relative bg-gray-50 dark:bg-gray-700 rounded-2xl shadow-2xl overflow-hidden',
-        // Both mobile and Desktop: near full-screen with larger gap (Mobile: 1rem margin, Desktop: 2rem margin)
         'w-[calc(100%-2rem)] h-[calc(100%-2rem)] max-w-[calc(100%-2rem)] max-h-[calc(100%-2rem)] lg:w-[calc(100%-4rem)] lg:h-[calc(100%-4rem)] lg:max-w-[calc(100%-4rem)] lg:max-h-[calc(100%-4rem)]',
-        // Flex layout
-        'flex flex-col',
-        // Mobile landscape sidebar layout (optional)
+        // No focus ring: the window itself takes the focus when it opens
+        'flex flex-col focus:outline-none',
         mobileLandscapeSidebar && 'max-lg:landscape:flex-row',
-        // Custom className
         className,
     ].filter(Boolean).join(' ');
 
@@ -85,22 +60,15 @@ export function ResponsiveModal({
             onClick={handleBackdropClick}
         >
             <div
+                ref={windowRef}
+                data-window=""
+                role="dialog"
+                aria-modal="true"
+                aria-label={label ?? (typeof title === 'string' ? title : undefined)}
+                tabIndex={-1}
                 className={containerClasses}
                 onClick={(e) => e.stopPropagation()}
             >
-                {/* Floating close button for mobile landscape (when sidebar mode) */}
-                {mobileLandscapeSidebar && (
-                    /* Floating close button - hidden in sidebar mode as sidebar has its own close button */
-                    <button
-                        onClick={onClose}
-                        className="hidden absolute top-3 right-3 z-50 p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-full shadow-sm hover:shadow-md transition-all"
-                        aria-label="Close modal"
-                    >
-                        <X className="w-5 h-5" />
-                    </button>
-                )}
-
-                {/* Custom header or default header */}
                 {header ? header : title && (
                     <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-600">
                         <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
@@ -116,7 +84,6 @@ export function ResponsiveModal({
                     </div>
                 )}
 
-                {/* Modal content */}
                 {children}
             </div>
         </div>,

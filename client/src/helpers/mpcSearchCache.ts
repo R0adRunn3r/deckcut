@@ -2,18 +2,10 @@ import { db, type MpcSearchCacheEntry } from '../db';
 import type { MpcAutofillCard } from './mpcAutofillApi';
 import { parseMpcCardName } from './mpcUtils';
 
-/**
- * Client-side MPC search cache with hybrid TTL + LRU eviction.
- * Persists across sessions, cleared on reset app data.
- */
-
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (aligned with server)
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // Same as the server's cache
 const MAX_ENTRIES = 1000;
 
-/**
- * Get cached MPC search results if fresh (< 1 week old).
- * Returns null if not cached or expired.
- */
+/** Null when not cached or expired. A read renews the entry, so the lifetime counts from the last use. */
 export async function getCachedMpcSearch(
     query: string,
     cardType: 'CARD' | 'CARDBACK' | 'TOKEN'
@@ -29,17 +21,14 @@ export async function getCachedMpcSearch(
             return null;
         }
 
-        // Check if expired
         if (entry.cachedAt < expiryTime) {
-            // Delete expired entry
             await db.mpcSearchCache.delete([normalizedQuery, cardType]);
             return null;
         }
 
-        // Update cachedAt for LRU (touch on access)
         await db.mpcSearchCache.update([normalizedQuery, cardType], { cachedAt: now });
 
-        // Parse card names in case of stale cache entries with unparsed names
+        // Old cache entries can hold unparsed names
         const cards = (entry.cards as MpcAutofillCard[]).map((card) => ({
             ...card,
             name: parseMpcCardName(card.name, card.name),
@@ -51,10 +40,6 @@ export async function getCachedMpcSearch(
     }
 }
 
-/**
- * Store MPC search results in cache.
- * Automatically trims oldest entries if over limit.
- */
 export async function cacheMpcSearch(
     query: string,
     cardType: 'CARD' | 'CARDBACK' | 'TOKEN',
@@ -73,7 +58,7 @@ export async function cacheMpcSearch(
 
         await db.mpcSearchCache.put(entry);
 
-        // Trim cache if over limit (async, non-blocking)
+        // Not awaited
         trimMpcCacheIfNeeded().catch(e =>
             console.warn('[MPC Client Cache] Trim failed:', e)
         );
@@ -82,32 +67,23 @@ export async function cacheMpcSearch(
     }
 }
 
-/**
- * Trim cache if over MAX_ENTRIES.
- * Deletes oldest entries first (LRU eviction).
- */
+/** Deletes the least recently used entries. */
 async function trimMpcCacheIfNeeded(): Promise<void> {
     const count = await db.mpcSearchCache.count();
 
     if (count > MAX_ENTRIES) {
         const toDelete = count - MAX_ENTRIES;
 
-        // Get oldest entries by cachedAt
         const oldestEntries = await db.mpcSearchCache
             .orderBy('cachedAt')
             .limit(toDelete)
             .toArray();
 
-        // Delete them
         const keysToDelete = oldestEntries.map(e => [e.query, e.cardType] as [string, string]);
         await db.mpcSearchCache.bulkDelete(keysToDelete);
     }
 }
 
-/**
- * Clear all MPC search cache entries.
- * Called during reset app data.
- */
 export async function clearMpcSearchCache(): Promise<void> {
     try {
         await db.mpcSearchCache.clear();
@@ -116,9 +92,7 @@ export async function clearMpcSearchCache(): Promise<void> {
     }
 }
 
-/**
- * Get cache statistics for debugging.
- */
+/** For debugging. */
 export async function getMpcCacheStats(): Promise<{ count: number; oldestTimestamp: number | null }> {
     try {
         const count = await db.mpcSearchCache.count();

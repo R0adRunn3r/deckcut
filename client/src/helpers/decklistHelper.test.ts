@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { addGameForTests } from '@/games/registry';
+import { inventedModule } from '@/games/invented/smallCatalogue.testutil';
 import { groupCardsForDecklist, formatDecklistLine, buildDecklist, downloadDecklist } from "./decklistHelper";
 import type { CardOption } from '@/types';
 
@@ -58,7 +60,7 @@ describe('DecklistHelper', () => {
         { uuid: '1', name: 'Lightning Bolt', order: 1, isUserUpload: false },
         { uuid: '2', name: 'Default Cardback', order: 2, isUserUpload: false, linkedFrontId: '1' }, // Linked back card
         { uuid: '3', name: 'Counterspell', order: 3, isUserUpload: false },
-        { uuid: '4', name: 'Proxxied', order: 4, isUserUpload: false, linkedFrontId: '3' }, // Another linked back card
+        { uuid: '4', name: 'Deckcut', order: 4, isUserUpload: false, linkedFrontId: '3' }, // Another linked back card
       ];
 
       const grouped = groupCardsForDecklist(cardsWithLinkedBack);
@@ -70,7 +72,7 @@ describe('DecklistHelper', () => {
 
       // Linked back cards should NOT appear
       expect(grouped.find(c => c.name === 'Default Cardback')).toBeUndefined();
-      expect(grouped.find(c => c.name === 'Proxxied')).toBeUndefined();
+      expect(grouped.find(c => c.name === 'Deckcut')).toBeUndefined();
     });
   });
 
@@ -193,6 +195,42 @@ describe('DecklistHelper', () => {
 
       expect(decklist).toContain('1x Human Soldier');
       expect(decklist).not.toContain('t:Human Soldier');
+    });
+  });
+
+  describe('a game whose lists have a form of their own', () => {
+    let remove: () => void;
+    beforeEach(() => { remove = addGameForTests(inventedModule); });
+    afterEach(() => { remove(); });
+
+    const nell = (uuid: string, ref: string, more: Partial<CardOption> = {}): CardOption =>
+      ({ uuid, name: 'Captain Nell (PR-001)', order: 0, isUserUpload: false, game: inventedModule.id, set: 'PR', number: '001', ref, ...more });
+
+    it('has its cards written by its module, two versions of one number on two lines', () => {
+      const cards = [nell('1', 'PR-001'), nell('2', 'PR-001'), nell('3', 'PR-001-A')];
+      for (const style of ['plain', 'withSetNum', 'withMpc'] as const) {
+        expect(buildDecklist(cards, { style })).toBe('2x Captain Nell [PR-001]\n1x Captain Nell [PR-001-A]');
+      }
+    });
+
+    it('has its tokens among the other cards, and no heading its lists do not know', () => {
+      const gull = nell('1', 'HB1-T01', { name: 'Gull', set: 'HB1', number: 'T01', type_line: 'Token' });
+      expect(buildDecklist([gull, nell('2', 'PR-001')])).toBe('1x Gull [HB1-T01]\n1x Captain Nell [PR-001]');
+    });
+
+    it('has a card that is no printing (an upload, one that waits for a choice) by its name', () => {
+      const cards = [
+        nell('1', '', { name: 'Captain Nell', set: undefined, number: undefined, ref: undefined, awaitsChoice: true }),
+        nell('2', '', { name: 'Captain Nell', set: undefined, number: undefined, ref: undefined, awaitsChoice: true }),
+      ];
+      expect(buildDecklist(cards)).toBe('2x Captain Nell');
+    });
+
+    it('is told by the card, else by the project; cards of other games in it keep the common form', () => {
+      const unsaid = nell('1', 'PR-001', { game: undefined });
+      const solRing: CardOption = { uuid: '2', name: 'Sol Ring', order: 0, isUserUpload: false, game: 'mtg', set: 'c21', number: '263' };
+      expect(buildDecklist([unsaid, solRing], { style: 'withSetNum', projectGame: inventedModule.id })).toBe('1x Captain Nell [PR-001]\n1x Sol Ring (c21) 263');
+      expect(buildDecklist([unsaid, solRing], { style: 'withSetNum' })).toBe('1x Captain Nell (PR-001) (PR) 001\n1x Sol Ring (c21) 263');
     });
   });
 

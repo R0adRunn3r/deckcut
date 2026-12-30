@@ -1,9 +1,11 @@
 
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useProjectStore } from "./projectStore";
+import { usePdfExportStore } from "./pdfExport";
 import { db } from "../db";
 import { useSettingsStore } from "./settings";
+import { useUserPreferencesStore } from "./userPreferences";
 import type { CardOption } from "../../../shared/types";
 
 describe("Project Switching (Relational Architecture)", () => {
@@ -85,6 +87,19 @@ describe("Project Switching (Relational Architecture)", () => {
         expect(projectBCards[0].uuid).toBe(cardB.uuid);
     });
 
+    it("leaves the outcome of the last export behind, but not an export that is running", async () => {
+        const [a, b] = [await useProjectStore.getState().createProject("A"), await useProjectStore.getState().createProject("B")];
+        await useProjectStore.getState().switchProject(a);
+        usePdfExportStore.getState().setState({ status: "failed", message: "The disk is full" });
+        await useProjectStore.getState().switchProject(b);
+        expect(usePdfExportStore.getState().state).toEqual({ status: "idle" });
+
+        usePdfExportStore.getState().setState({ status: "running", progress: null, startedAt: 1 });
+        await useProjectStore.getState().switchProject(a);
+        expect(usePdfExportStore.getState().state.status).toBe("running");
+        usePdfExportStore.getState().setState({ status: "idle" });
+    });
+
     it("should cascadingly delete cards when a project is deleted", async () => {
         const projectId = await useProjectStore.getState().createProject("To Delete");
         const card: CardOption = {
@@ -101,5 +116,51 @@ describe("Project Switching (Relational Architecture)", () => {
         await useProjectStore.getState().deleteProject(projectId);
 
         expect(await db.cards.count()).toBe(0);
+    });
+
+    it("should persist only the settings data, without store actions or hydration state", async () => {
+        const projectId = await useProjectStore.getState().createProject("Persisted");
+        await useProjectStore.getState().switchProject(projectId);
+
+        // switchProject hydrates the store, so this change goes through the debounced auto-save
+        useSettingsStore.getState().setDarkenApplyToCardbacks(true);
+
+        await vi.waitFor(async () => {
+            const stored = await db.projects.get(projectId);
+            expect((stored?.settings as Record<string, unknown>)?.darkenApplyToCardbacks).toBe(true);
+        }, { timeout: 3000 });
+
+        const settings = (await db.projects.get(projectId))?.settings as Record<string, unknown>;
+        expect(Object.values(settings).some((value) => typeof value === "function")).toBe(false);
+        expect(settings).not.toHaveProperty("hasHydrated");
+        expect(settings).not.toHaveProperty("setDarkenApplyToCardbacks");
+    });
+});
+
+describe("Last opened project", () => {
+    beforeEach(async () => {
+        await db.cards.clear();
+        await db.projects.clear();
+        await db.userPreferences.clear();
+        useProjectStore.setState({ currentProjectId: null, projects: [], isLoading: false });
+        useUserPreferencesStore.setState({ preferences: null });
+        useSettingsStore.getState().resetSettings();
+    });
+
+    it("is not reset to the previous project by a later preference save", async () => {
+        await useUserPreferencesStore.getState().load();
+
+        const projectA = await useProjectStore.getState().createProject("A");
+        await useProjectStore.getState().switchProject(projectA);
+        const projectB = await useProjectStore.getState().createProject("B");
+        await useProjectStore.getState().switchProject(projectB);
+
+        // Any preference save writes the whole record
+        await useUserPreferencesStore.getState().setSettingsPanelWidth(400);
+
+        expect(useUserPreferencesStore.getState().preferences?.lastProjectId).toBe(projectB);
+        const stored = await db.userPreferences.get("default");
+        expect(stored?.lastProjectId).toBe(projectB);
+        expect(stored?.settingsPanelWidth).toBe(400);
     });
 });

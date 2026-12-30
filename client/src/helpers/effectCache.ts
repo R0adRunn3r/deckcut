@@ -1,10 +1,4 @@
-/**
- * Effect Cache - Pre-rendered export images for cards with overrides
- * 
- * Caches the result of rendering cards with advanced overrides (holo effects,
- * brightness, contrast, etc.) to avoid re-rendering during PDF export.
- * Uses a Web Worker pool to avoid blocking the UI.
- */
+/** Export images of cards with adjustments, rendered ahead of an export by a pool of workers and cached. */
 
 import { db, type EffectCacheEntry } from '../db';
 import type { CardOverrides, CardOption } from '../../../shared/types';
@@ -14,13 +8,14 @@ import { overridesToRenderParams } from './cardCanvasWorker';
 import type { RenderParams } from '../components/CardCanvas/types';
 import { useSettingsStore } from '../store/settings';
 import { CONSTANTS } from '../constants/commonConstants';
+import { projectPreparedDpi } from './pdf/resolution';
+import { preparedRenderKey } from './bleedFill';
 
 interface IdleWorker {
     worker: Worker;
     timeoutId: ReturnType<typeof setTimeout> | null;
 }
 
-// --- Worker Pool for Effect Processing ---
 interface EffectTask {
     taskId: string;
     resolve: (blob: Blob) => void;
@@ -43,15 +38,12 @@ class EffectProcessor {
     }> = [];
     private taskIdCounter = 0;
     private readonly maxWorkers: number;
-    // Track which task is assigned to which worker for error handling
     private workerToTaskId: Map<Worker, string> = new Map();
 
-    // Activity tracking for toast notifications
     private activeTaskCount = 0;
     private activityCallbacks: Set<ActivityCallback> = new Set();
 
     private constructor() {
-        // Limit to 4 workers to balance speed vs resource usage
         this.maxWorkers = Math.min(CONSTANTS.MAX_WORKERS, navigator.hardwareConcurrency || 2);
     }
 
@@ -66,10 +58,7 @@ class EffectProcessor {
         this.activityCallbacks.forEach(cb => cb(isActive));
     }
 
-    /**
-     * Register a callback to be notified when processing activity starts/stops.
-     * Returns an unsubscribe function.
-     */
+    /** Called when the pool starts working and when it becomes idle. Returns the unsubscribe function. */
     onActivityChange(callback: ActivityCallback): () => void {
         this.activityCallbacks.add(callback);
         return () => {
@@ -111,11 +100,8 @@ class EffectProcessor {
                 }
             }
 
-            // Return worker to idle pool and process next task
-            // Return worker to idle pool and process next task
             this.workerToTaskId.delete(worker);
 
-            // Set idle timeout
             const timeoutId = setTimeout(() => {
                 const idx = this.idleWorkers.findIndex(w => w.worker === worker);
                 if (idx > -1) {
@@ -132,7 +118,7 @@ class EffectProcessor {
 
         worker.onerror = (event) => {
             console.error('[EffectProcessor] Worker error:', event);
-            // Reject the pending task for this worker so it doesn't hang forever
+            // Without this the task's promise would never settle
             const taskId = this.workerToTaskId.get(worker);
             if (taskId) {
                 const task = this.pendingTasks.get(taskId);
@@ -143,7 +129,6 @@ class EffectProcessor {
                 this.workerToTaskId.delete(worker);
             }
             this.taskCompleted();
-            // Remove from workers list and create a new one if needed
             const idx = this.workers.indexOf(worker);
             if (idx > -1) this.workers.splice(idx, 1);
             worker.terminate();
@@ -170,7 +155,6 @@ class EffectProcessor {
         if (worker) {
             const task = this.taskQueue.shift()!;
             this.taskStarted();
-            // Track which task this worker is processing
             this.workerToTaskId.set(worker, task.taskId);
             worker.postMessage({
                 taskId: task.taskId,
@@ -178,18 +162,14 @@ class EffectProcessor {
                 imageWidth: task.imageWidth,
                 imageHeight: task.imageHeight,
                 params: task.params,
-            }, [task.imageData]); // Transfer the ArrayBuffer
+            }, [task.imageData]);
         }
     }
 
-    /**
-     * Process an effect rendering task in a worker.
-     */
     async process(
         exportBlob: Blob,
         params: RenderParams
     ): Promise<Blob> {
-        // Convert Blob to ImageData via canvas
         const bitmap = await createImageBitmap(exportBlob);
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
         const ctx = canvas.getContext('2d');
@@ -219,9 +199,6 @@ class EffectProcessor {
         });
     }
 
-    /**
-     * Terminate all workers and clear queues.
-     */
     destroy() {
         this.workers.forEach(w => w.terminate());
         this.workers = [];
@@ -246,27 +223,16 @@ class EffectProcessor {
     }
 }
 
-/**
- * Get the EffectProcessor singleton instance.
- * Exported for use by useProcessingMonitor to show toasts.
- */
 export function getEffectProcessor(): EffectProcessor {
     return EffectProcessor.getInstance();
 }
 
-/**
- * Destroy the EffectProcessor singleton and terminate all workers.
- * Used for testing cleanup.
- */
+/** For tests. */
 export function destroyEffectProcessor(): void {
     EffectProcessor.destroyInstance();
 }
 
-// --- Hash and Cache Key Functions ---
-
-/**
- * Simple fast hash function (djb2 algorithm).
- */
+/** djb2 */
 function hashString(str: string): string {
     let hash = 5381;
     for (let i = 0; i < str.length; i++) {
@@ -276,58 +242,53 @@ function hashString(str: string): string {
 }
 
 /**
- * Compute a stable cache key from imageId, overrides, and DPI.
- * Including DPI ensures different resolutions are cached separately and
- * switching back to a previous DPI can hit the cache (LRU eviction handles cleanup).
+ * The image id must come first: dropPreRenderedEffects (cacheUtils.ts) deletes by that prefix.
+ * @param sourceBytes size of the file the effect is rendered from: it tells apart the pictures one image is prepared as
+ * @param fillKey render key of the image the effect is rendered from (bleedFill.ts); "extend" is left out of the key
  */
-function computeCacheKey(imageId: string, overrides: CardOverrides, dpi: number): string {
-    const sortedOverrides = Object.keys(overrides || {})
-        .sort()
-        .reduce((acc, k) => {
-            const value = overrides[k as keyof CardOverrides];
-            if (value !== undefined) {
-                acc[k] = value;
-            }
-            return acc;
-        }, {} as Record<string, unknown>);
-    const overridesHash = hashString(JSON.stringify(sortedOverrides));
-    return `${imageId}:${dpi}:${overridesHash}`;
+export function computeCacheKey(imageId: string, overrides: CardOverrides, dpi: number, sourceBytes: number, fillKey = "extend"): string {
+    // Of what is rendered, not of the stored overrides: an entry is never found for another rendering
+    const renderHash = hashString(JSON.stringify(overridesToRenderParams(overrides)));
+    const source = `${imageId}:${dpi}:${sourceBytes}`;
+    return fillKey === "extend" ? `${source}:${renderHash}` : `${source}:${fillKey}:${renderHash}`;
 }
 
-// --- Public Cache API ---
+async function currentFillKey(imageId: string): Promise<string> {
+    try {
+        return preparedRenderKey(await db.images.get(imageId));
+    } catch {
+        return "extend";
+    }
+}
 
-/**
- * Get a pre-rendered export blob from the cache.
- * Uses current DPI from settings to look up the correct cached version.
- */
+/** The effect rendered from exactly `source`, the image's prepared picture without darkening. */
 export async function getEffectCacheEntry(
     imageId: string,
     overrides: CardOverrides,
-    dpi?: number
+    source: Blob,
+    dpi: number,
+    fillKey?: string
 ): Promise<Blob | undefined> {
-    const effectiveDpi = dpi ?? useSettingsStore.getState().dpi;
-    const key = computeCacheKey(imageId, overrides, effectiveDpi);
+    const key = computeCacheKey(imageId, overrides, dpi, source.size, fillKey ?? await currentFillKey(imageId));
     const entry = await db.effectCache.get(key);
     if (entry) {
-        // Touch cachedAt for LRU
+        // Eviction is least recently used, by cachedAt
         await db.effectCache.update(key, { cachedAt: Date.now() });
         return entry.blob;
     }
     return undefined;
 }
 
-/**
- * Store a pre-rendered export blob in the cache.
- * Uses current DPI from settings to store at the correct key.
- */
-async function setEffectCacheEntry(
+/** Does not enforce the cache limit, which would slow an export down. `source` as in getEffectCacheEntry. */
+export async function setEffectCacheEntry(
     imageId: string,
     overrides: CardOverrides,
+    source: Blob,
     blob: Blob,
-    dpi?: number
+    dpi: number,
+    fillKey: string
 ): Promise<void> {
-    const effectiveDpi = dpi ?? useSettingsStore.getState().dpi;
-    const key = computeCacheKey(imageId, overrides, effectiveDpi);
+    const key = computeCacheKey(imageId, overrides, dpi, source.size, fillKey);
     const entry: EffectCacheEntry = {
         key,
         blob,
@@ -335,66 +296,39 @@ async function setEffectCacheEntry(
         cachedAt: Date.now(),
     };
     await db.effectCache.put(entry);
-    await enforceEffectCacheLimits();
 }
 
-/**
- * Worker-friendly version that requires DPI explicitly.
- * Use this in web workers where useSettingsStore isn't available.
- */
-export async function setEffectCacheEntryWithDpi(
-    imageId: string,
-    overrides: CardOverrides,
-    blob: Blob,
-    dpi: number
-): Promise<void> {
-    const key = computeCacheKey(imageId, overrides, dpi);
-    const entry: EffectCacheEntry = {
-        key,
-        blob,
-        size: blob.size,
-        cachedAt: Date.now(),
-    };
-    await db.effectCache.put(entry);
-    // Note: skip enforceEffectCacheLimits in worker to avoid perf hit during export
-}
-
-
-
-/**
- * Pre-render and cache a card's export image using the worker pool.
- * This runs in a separate thread and won't block the UI.
- */
+/** Renders and caches a card's adjusted export image from `exportBlob`, which has no darkening. Logs failures and never rejects. */
 export async function preRenderEffect(
     card: CardOption,
-    exportBlob: Blob
+    exportBlob: Blob,
+    fillKey?: string
 ): Promise<void> {
     if (!card.imageId || !card.overrides || !hasActiveAdjustments(card.overrides)) {
         return;
     }
 
     try {
-        const params = overridesToRenderParams(card.overrides);
+        const fill = fillKey ?? await currentFillKey(card.imageId);
+        const dpi = projectPreparedDpi(useSettingsStore.getState());
+        const params = { ...overridesToRenderParams(card.overrides), dpi };
         const processor = EffectProcessor.getInstance();
         const renderedBlob = await processor.process(exportBlob, params);
-        await setEffectCacheEntry(card.imageId, card.overrides, renderedBlob);
+        await setEffectCacheEntry(card.imageId, card.overrides, exportBlob, renderedBlob, dpi, fill);
+        await enforceEffectCacheLimits();
     } catch (error) {
         console.error('[effectCache] Pre-render failed:', error);
     }
 }
 
-/**
- * Queue bulk pre-render tasks. Uses the worker pool for non-blocking processing.
- * Fire-and-forget - logs errors but doesn't throw.
- */
 export function queueBulkPreRender(
-    tasks: Array<{ card: CardOption; exportBlob: Blob }>
+    tasks: Array<{ card: CardOption; exportBlob: Blob; fillKey?: string }>
 ): void {
     if (tasks.length === 0) return;
 
-    // Process all tasks using the worker pool (limited concurrency handled internally)
+    // The pool limits how many run at once
     for (const task of tasks) {
-        preRenderEffect(task.card, task.exportBlob)
+        preRenderEffect(task.card, task.exportBlob, task.fillKey)
             .catch(err => console.error('[effectCache] Bulk pre-render task failed:', err));
     }
 }

@@ -5,8 +5,8 @@ import { HelpCircle } from "lucide-react";
 interface AutoTooltipProps extends TooltipProps {
     mobile?: boolean;
     timeout?: number;
-    className?: string; // Used for the default HelpCircle icon
-    tooltipClassName?: string; // Used for the tooltip container/bubble
+    className?: string; // the default HelpCircle icon
+    tooltipClassName?: string; // the tooltip bubble
 }
 
 export function AutoTooltip({ mobile, timeout = 2000, children, className = "w-4 h-4 text-gray-400 hover:text-gray-500 dark:text-gray-500 dark:hover:text-gray-400 cursor-pointer", tooltipClassName, ...props }: AutoTooltipProps) {
@@ -15,7 +15,6 @@ export function AutoTooltip({ mobile, timeout = 2000, children, className = "w-4
     const timeoutRef = useRef<NodeJS.Timeout | null>(null);
     const unmountTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-    // Cleanup timeouts on unmount
     useEffect(() => {
         return () => {
             if (timeoutRef.current) clearTimeout(timeoutRef.current);
@@ -30,22 +29,20 @@ export function AutoTooltip({ mobile, timeout = 2000, children, className = "w-4
     }
 
     const handleClick = () => {
-        // Clear existing timeouts
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
         if (unmountTimeoutRef.current) clearTimeout(unmountTimeoutRef.current);
 
         setMounted(true);
-        // Small delay to ensure mount happens before opacity transition
+        // Mount first, or the opacity transition does not run
         requestAnimationFrame(() => {
             setShow(true);
         });
 
         timeoutRef.current = setTimeout(() => {
             setShow(false);
-            // Wait for transition to finish before unmounting
             unmountTimeoutRef.current = setTimeout(() => {
                 setMounted(false);
-            }, 300); // Match transition duration
+            }, 300); // matches the CSS transition duration
         }, timeout);
     };
 

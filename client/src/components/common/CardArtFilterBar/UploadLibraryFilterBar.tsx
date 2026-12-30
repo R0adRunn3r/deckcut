@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { useUserPreferencesStore } from "@/store";
-import { MultiSelectDropdown } from "..";
+import { SelectDropdown as MultiSelectDropdown } from "../SelectDropdown";
 import { SharedFilterLayout } from "./SharedFilterLayout";
 import { type UploadLibraryItem, type UploadLibrarySortKey, getEffectiveCardTypes } from "@/helpers/uploadLibrary";
 export interface UploadLibraryFilterProps {
@@ -54,7 +54,6 @@ export function UploadLibraryFilterBar(props: UploadLibraryFilterProps) {
         { value: 'type', label: 'Card Type' },
     ];
 
-    // --- Hooks & Data ---
     const preferences = useUserPreferencesStore((state) => state.preferences);
     const setUploadLibrarySort = useUserPreferencesStore((s) => s.setUploadLibrarySort);
     const favoriteSort = preferences?.uploadLibrarySort || null;
@@ -62,41 +61,26 @@ export function UploadLibraryFilterBar(props: UploadLibraryFilterProps) {
     const setFavoriteUploadLibraryGroupByType = useUserPreferencesStore((s) => s.setFavoriteUploadLibraryGroupByType);
     const favoriteGroupByType = preferences?.favoriteUploadLibraryGroupByType || false;
 
-    // "Has favorites" means either we have favorite items OR we have a favorite sort set
     const hasFavoriteItems = useMemo(() => uploads.some(u => u.isFavorite), [uploads]);
     const hasAnyFavorites = hasFavoriteItems || favoriteSort !== null || favoriteGroupByType;
 
-    // Check if current state matches "all favorites"
+    // Every favourite that is set (items, sort, grouping) is applied; also true when none is set
     const isAllFavoritesSelected = useMemo(() => {
-        // logic: if showing favorites only is ON, or if we don't have favorite items so it doesn't matter?
-        // Usually "All Selected" means the filter is ACTIVE.
-        // For sort: simple equality.
-        // For toggle: true.
-        // If hasFavoriteItems is false, showFavoritesOnly can't really be true (or yields empty).
-        // Let's say "Favorites Selected" means:
-        // 1. showFavoritesOnly is TRUE (if we have favorite items)
-        // 2. Sort matches favorite sort (if set)
-
         let conditionsMet = true;
         if (hasFavoriteItems && !showFavoritesOnly) conditionsMet = false;
         if (favoriteSort && sortBy !== favoriteSort) conditionsMet = false;
         if (favoriteGroupByType && !props.groupByType) conditionsMet = false;
-        // If nothing is favorited/set, well, it returns true technically (vacuously) but hasAny is false.
         return conditionsMet;
     }, [hasFavoriteItems, showFavoritesOnly, favoriteSort, sortBy, favoriteGroupByType, props.groupByType]);
 
     const handleToggleFavorites = () => {
         if (isAllFavoritesSelected) {
-            // Reset - Toggle OFF everything that constitutes the "Favorite" state
             if (showFavoritesOnly) setShowFavoritesOnly(false);
 
-            // If current sort is the favorite sort, revert to 'name' (default)
             if (favoriteSort && sortBy === favoriteSort) setSortBy('name');
 
-            // If grouping is active and is the favorite, toggle it off
             if (favoriteGroupByType && props.groupByType) props.onToggleGroupByType();
         } else {
-            // Apply - Toggle ON everything
             if (hasFavoriteItems && !showFavoritesOnly) setShowFavoritesOnly(true);
             if (favoriteSort && sortBy !== favoriteSort) setSortBy(favoriteSort);
             if (favoriteGroupByType && !props.groupByType) props.onToggleGroupByType();
@@ -142,7 +126,6 @@ export function UploadLibraryFilterBar(props: UploadLibraryFilterProps) {
                 filtered: filteredCount
             }}
         >
-            {/* Type Dropdown */}
             {availableTypes.length > 0 && (
                 <MultiSelectDropdown
                     label="Type"

@@ -1,5 +1,5 @@
 import type { CardOption } from "../../../shared/types";
-import { CONSTANTS } from "@/constants/commonConstants";
+import type { CardSize } from "./cardSize";
 
 export type CardLayoutInfo = {
     cardWidthMm: number;
@@ -14,25 +14,23 @@ export type SourceTypeSettings = {
     noBleedTargetAmount: number;
 };
 
-/** Compute per-card bleed width based on overrides, settings, and global defaults. */
+/** The card's bleed in mm: its own override, else the setting for its kind of picture, else the global width. */
 export function getCardTargetBleed(
     card: CardOption,
     sourceSettings: SourceTypeSettings,
     globalBleedWidth: number,
 ): number {
-    // 1. Card-Specific Override
     if (card.bleedMode) {
         if (card.bleedMode === 'none') return 0;
         if (card.bleedMode === 'generate') {
             return card.generateBleedMm ?? globalBleedWidth;
         }
-        // Legacy 'existing' mode support (treat as manual override if amount exists)
+        // Legacy mode
         if (card.bleedMode === 'existing' && card.existingBleedMm !== undefined) {
             return card.existingBleedMm;
         }
     }
 
-    // 2. Type Settings (Global Defaults)
     if (card.hasBuiltInBleed) {
         switch (sourceSettings.withBleedTargetMode) {
             case 'none': return 0;
@@ -41,7 +39,6 @@ export function getCardTargetBleed(
             default: return globalBleedWidth;
         }
     } else {
-        // Standard cards (no built-in bleed)
         switch (sourceSettings.noBleedTargetMode) {
             case 'none': return 0;
             case 'manual': return sourceSettings.noBleedTargetAmount;
@@ -55,12 +52,13 @@ export function computeCardLayouts(
     pageCards: CardOption[],
     sourceSettings: SourceTypeSettings,
     globalBleedWidth: number,
+    cardSize: Pick<CardSize, "widthMm" | "heightMm">,
 ): CardLayoutInfo[] {
     return pageCards.map((card) => {
         const bleedMm = getCardTargetBleed(card, sourceSettings, globalBleedWidth);
         return {
-            cardWidthMm: CONSTANTS.CARD_WIDTH_MM + bleedMm * 2,
-            cardHeightMm: CONSTANTS.CARD_HEIGHT_MM + bleedMm * 2,
+            cardWidthMm: cardSize.widthMm + bleedMm * 2,
+            cardHeightMm: cardSize.heightMm + bleedMm * 2,
             bleedMm,
         };
     });
@@ -77,25 +75,22 @@ export function computeGridDimensions(
     layouts: CardLayoutInfo[],
     columns: number,
     rows: number,
+    cardSize: Pick<CardSize, "widthMm" | "heightMm">,
     cardSpacingMm: number = 0
 ): GridDimensions {
-    // Initialize with base dimensions (no bleed) to allow growing only as needed
-    // This matches PageView behavior: empty slots or small cards don't force global bleed size
-    const startWidth = CONSTANTS.CARD_WIDTH_MM;
-    const startHeight = CONSTANTS.CARD_HEIGHT_MM;
+    // Without bleed, so that empty slots do not take the global bleed (as in the page view)
+    const startWidth = cardSize.widthMm;
+    const startHeight = cardSize.heightMm;
 
-    // Compute max width per column
     const colWidthsMm: number[] = Array(columns).fill(startWidth);
     layouts.forEach((layout, idx) => {
         const col = idx % columns;
         colWidthsMm[col] = Math.max(colWidthsMm[col], layout.cardWidthMm);
     });
 
-    // Compute max height per row
     const rowHeightsMm: number[] = Array(rows).fill(startHeight);
     layouts.forEach((layout, idx) => {
         const row = Math.floor(idx / columns);
-        // Ensure we don't go out of bounds if layouts has more items than rows * columns (shouldn't happen per page, but safe to check)
         if (row < rows) {
             rowHeightsMm[row] = Math.max(rowHeightsMm[row], layout.cardHeightMm);
         }

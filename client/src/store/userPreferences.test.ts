@@ -1,20 +1,32 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from "vitest";
 import { ImageSource } from '../../../shared/types';
-import { useUserPreferencesStore } from "./userPreferences";
+import { DEFAULT_SETTINGS_PANEL_ORDER, useUserPreferencesStore, withNewPanels } from "./userPreferences";
 import { db } from "../db";
 import { useSettingsStore } from "./settings";
 
 // Mock Dexie
 vi.mock("../db", () => ({
     db: {
+        transaction: vi.fn((_mode: string, _tables: unknown, _projects: unknown, fn: () => unknown) => fn()),
         userPreferences: {
             get: vi.fn(),
             add: vi.fn(),
             put: vi.fn(),
         },
+        projects: { count: vi.fn(async () => 0) },
     },
     ImageSource,
 }));
+
+describe("settings panel order", () => {
+    it("puts Two-Sided Printing right above Export in an older stored order", () => {
+        expect(withNewPanels(["projects", "layout", "export", "application"])).toEqual(["projects", "layout", "twoSided", "export", "application"]);
+        expect(withNewPanels(["layout", "application"])).toEqual(["layout", "twoSided", "application"]);
+        const current = ["twoSided", "projects", "export"];
+        expect(withNewPanels(current)).toBe(current);
+        expect(DEFAULT_SETTINGS_PANEL_ORDER.indexOf("twoSided")).toBe(DEFAULT_SETTINGS_PANEL_ORDER.indexOf("export") - 1);
+    });
+});
 
 describe("useUserPreferencesStore", () => {
     const initialState = useSettingsStore.getState();

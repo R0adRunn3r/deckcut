@@ -13,16 +13,20 @@ vi.mock("@/store/undoRedo", () => ({
     },
 }));
 
+const mockSettings = vi.hoisted(() => ({ filterByFacet: {} as Record<string, string[]>, activeTcg: "mtg", setFilterByFacet: vi.fn() }));
 vi.mock("@/store/settings", () => ({
     useSettingsStore: {
         getState: () => ({
             pageSizePreset: "A4",
             setPageSizePreset: vi.fn(),
+            ...mockSettings,
         }),
     },
 }));
 
 import { recordSettingChange, type UndoableSettingKey } from "./undoableSettings";
+import { addGameForTests } from "@/games/registry";
+import { inventedModule } from "@/games/invented/smallCatalogue.testutil";
 
 describe("undoableSettings", () => {
     beforeEach(() => {
@@ -33,6 +37,36 @@ describe("undoableSettings", () => {
 
     afterEach(() => {
         vi.useRealTimers();
+    });
+
+    describe("a change of the filters a game declares", () => {
+        const step = (before: Record<string, string[]>, after: Record<string, string[]>) => {
+            mockSettings.filterByFacet = after;
+            recordSettingChange("filterByFacet", before);
+            vi.advanceTimersByTime(600);
+            return mockPushAction.mock.calls.at(-1)?.[0];
+        };
+
+        it("is one step, named after the filter in the words of the game, and taken back as a whole", async () => {
+            const remove = addGameForTests(inventedModule);
+            mockSettings.activeTcg = inventedModule.id;
+            const before = { "lanterntide.inventedColor": ["red"] };
+            const action = step(before, { "lanterntide.inventedColor": ["red"], "lanterntide.inventedType": ["Ally", "Place"] });
+            expect(mockPushAction).toHaveBeenCalledTimes(1);
+            expect(action.description).toBe("Change type filter");
+            await action.undo();
+            expect(mockSettings.setFilterByFacet).toHaveBeenCalledWith(before);
+            // Several at once (all of them cleared), or one of a game that is not the project's any more
+            expect(step({ "lanterntide.inventedColor": ["red"], "lanterntide.inventedType": ["Ally"] }, {}).description).toBe("Change filters");
+            expect(step({}, { "another-game.type": ["Ally"] }).description).toBe("Change filters");
+            remove();
+            mockSettings.activeTcg = "mtg";
+        });
+
+        it("is no step when nothing changed in the end", () => {
+            step({ "a.type": ["Ally"] }, { "a.type": ["Ally"] });
+            expect(mockPushAction).not.toHaveBeenCalled();
+        });
     });
 
     describe("recordSettingChange", () => {

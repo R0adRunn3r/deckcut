@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Sort and Filter', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
-        await page.goto('/');
+        await openApp(page);
 
         // Add some cards for testing
         const deckText = `
@@ -47,10 +48,11 @@ test.describe('Sort and Filter', () => {
             await header.click();
         }
 
-        // Filter by Red
-        const redFilter = page.getByTitle('Red');
+        // Filter by Red: only Lightning Bolt is left
+        const redFilter = filterSection.getByTitle('Red', { exact: true });
         await redFilter.click();
         await expect(redFilter).toHaveClass(/scale-110/);
+        await expect(page.locator('[data-dnd-sortable-item]')).toHaveCount(1);
     });
 
     test('should filter cards by mana cost', async ({ page }) => {
@@ -62,10 +64,11 @@ test.describe('Sort and Filter', () => {
             await header.click();
         }
 
-        // Filter by CMC 1 (Sol Ring)
-        const cmc1 = page.locator('.w-8.h-8').getByText('1', { exact: true });
+        // Filter by CMC 1: Sol Ring, Lightning Bolt and Birds of Paradise are left
+        const cmc1 = filterSection.getByText('1', { exact: true });
         await expect(cmc1).toBeVisible();
         await cmc1.click();
-        await expect(cmc1).toHaveClass(/bg-blue-600/);
+        await expect(page.locator('[data-dnd-sortable-item]')).toHaveCount(3);
+        await expect(filterSection.getByRole('button', { name: 'Clear Filters', exact: true })).toBeVisible();
     });
 });

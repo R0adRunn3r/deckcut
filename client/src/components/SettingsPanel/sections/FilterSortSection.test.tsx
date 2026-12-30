@@ -60,6 +60,7 @@ vi.mock('flowbite-react', () => ({
 vi.mock('lucide-react', () => ({
     ArrowDown: () => <span data-testid="arrow-down">↓</span>,
     ArrowUp: () => <span data-testid="arrow-up">↑</span>,
+    Check: () => <span data-testid="check-icon">✓</span>,
     X: () => <span data-testid="x-icon">×</span>,
     ChevronDown: ({ className }: { className?: string }) => <span data-testid="chevron-down" className={className}>▼</span>,
 }));

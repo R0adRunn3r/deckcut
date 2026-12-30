@@ -31,9 +31,6 @@ vi.mock('./Upload', () => ({
     FileUploader: ({ mobile, onUploadComplete }: { mobile?: boolean; onUploadComplete?: () => void }) => (
         <div data-testid="file-uploader" data-mobile={mobile} data-has-callback={!!onUploadComplete}>FileUploader</div>
     ),
-    MpcImportSection: ({ mobile, onUploadComplete }: { mobile?: boolean; onUploadComplete?: () => void }) => (
-        <div data-testid="mpc-import-section" data-mobile={mobile} data-has-callback={!!onUploadComplete}>MpcImportSection</div>
-    ),
     DecklistUploader: ({ mobile, cardCount, onUploadComplete }: { mobile?: boolean; cardCount: number; onUploadComplete?: () => void }) => (
         <div data-testid="decklist-uploader" data-mobile={mobile} data-card-count={cardCount} data-has-callback={!!onUploadComplete}>DecklistUploader</div>
     ),
@@ -47,6 +44,7 @@ vi.mock('flowbite-react', () => ({
 }));
 
 import { UploadSection } from './UploadSection';
+import { setServerStatusForTests } from '@/store/serverStatus';
 
 describe('UploadSection', () => {
     beforeEach(() => {
@@ -58,7 +56,7 @@ describe('UploadSection', () => {
             render(<UploadSection isCollapsed={true} cardCount={10} />);
 
             // Should show logo button
-            expect(screen.getByAltText('Proxxied Logo')).toBeDefined();
+            expect(screen.getByAltText('Deckcut Logo')).toBeDefined();
             // Should not show uploaders
             expect(screen.queryByTestId('file-uploader')).toBeNull();
         });
@@ -66,7 +64,7 @@ describe('UploadSection', () => {
         it('should toggle upload panel when clicking logo button', () => {
             render(<UploadSection isCollapsed={true} cardCount={10} onToggle={mockToggleUploadPanel} />);
 
-            const logoButton = screen.getByAltText('Proxxied Logo').closest('button');
+            const logoButton = screen.getByAltText('Deckcut Logo').closest('button');
             fireEvent.click(logoButton!);
 
             expect(mockToggleUploadPanel).toHaveBeenCalled();
@@ -86,7 +84,7 @@ describe('UploadSection', () => {
 
             const tooltip = screen.getByTestId('auto-tooltip');
             expect(tooltip).toBeDefined();
-            expect(tooltip.getAttribute('data-content')).toBe('Proxxied');
+            expect(tooltip.getAttribute('data-content')).toBe('Deckcut');
         });
 
         it('should apply mobile scrollbar class when mobile', () => {
@@ -109,7 +107,6 @@ describe('UploadSection', () => {
             render(<UploadSection isCollapsed={false} cardCount={10} />);
 
             expect(screen.getByTestId('file-uploader')).toBeDefined();
-            expect(screen.getByTestId('mpc-import-section')).toBeDefined();
             expect(screen.getByTestId('decklist-uploader')).toBeDefined();
             expect(screen.getAllByTestId('deck-builder-importer')).toHaveLength(2); // One portrait, one landscape
         });
@@ -124,7 +121,7 @@ describe('UploadSection', () => {
             render(<UploadSection isCollapsed={false} cardCount={10} mobile={false} />);
 
             // Full logo should be visible (in the outer div, not in PullToRefresh)
-            const fullLogos = screen.getAllByAltText('Proxxied Logo');
+            const fullLogos = screen.getAllByAltText('Deckcut Logo');
             expect(fullLogos.length).toBeGreaterThanOrEqual(1);
         });
 
@@ -134,14 +131,13 @@ describe('UploadSection', () => {
             // Should have pull to refresh
             expect(screen.getByTestId('pull-to-refresh')).toBeDefined();
             // Logo should be present (portrait and landscape versions)
-            expect(screen.getAllByAltText('Proxxied Logo')).toHaveLength(2);
+            expect(screen.getAllByAltText('Deckcut Logo')).toHaveLength(2);
         });
 
         it('should pass mobile prop to child uploaders', () => {
             render(<UploadSection isCollapsed={false} cardCount={10} mobile={true} />);
 
             expect(screen.getByTestId('file-uploader').getAttribute('data-mobile')).toBe('true');
-            expect(screen.getByTestId('mpc-import-section').getAttribute('data-mobile')).toBe('true');
             expect(screen.getByTestId('decklist-uploader').getAttribute('data-mobile')).toBe('true');
         });
 
@@ -156,7 +152,6 @@ describe('UploadSection', () => {
             render(<UploadSection isCollapsed={false} cardCount={10} onUploadComplete={onUploadComplete} />);
 
             expect(screen.getByTestId('file-uploader').getAttribute('data-has-callback')).toBe('true');
-            expect(screen.getByTestId('mpc-import-section').getAttribute('data-has-callback')).toBe('true');
             expect(screen.getByTestId('decklist-uploader').getAttribute('data-has-callback')).toBe('true');
         });
 
@@ -235,16 +230,16 @@ describe('UploadSection', () => {
             expect(screen.getByText(/double tap/)).toBeDefined();
         });
 
-        it('should show custom upload tip', () => {
+        it('should show the tip about uploading any picture, naming no site', () => {
             render(<UploadSection isCollapsed={false} cardCount={10} />);
 
-            expect(screen.getByText(/mtgcardsmith/)).toBeDefined();
+            expect(screen.getByText('You can upload any picture: your own designs, scans or downloads')).toBeDefined();
         });
 
-        it('should show deck category import tip', () => {
+        it("should build the tip about list links from the names of the game's list sites", () => {
             render(<UploadSection isCollapsed={false} cardCount={10} />);
 
-            expect(screen.getByText(/filter by deck categories/)).toBeDefined();
+            expect(screen.getByText(/to filter by its sections/).textContent).toBe('Import a list from Archidekt or Moxfield to filter by its sections');
         });
     });
 
@@ -260,6 +255,32 @@ describe('UploadSection', () => {
 
             const pullToRefresh = screen.getByTestId('pull-to-refresh');
             expect(pullToRefresh.className).toContain('[&::-webkit-scrollbar]:hidden');
+        });
+    });
+
+    // Import MPC XML is an entry of the Upload Images menu now (FileUploader.test.tsx)
+    it('has no Import MPC XML button of its own', () => {
+        render(<UploadSection cardCount={0} />);
+        expect(screen.queryByText('Import MPC XML')).not.toBeInTheDocument();
+        expect(document.getElementById('import-mpc-xml')).toBeNull();
+    });
+
+    describe('without a server', () => {
+        it('leaves out deck links and their tip', () => {
+            setServerStatusForTests('unavailable');
+            render(<UploadSection cardCount={0} />);
+
+            expect(screen.getByTestId('file-uploader')).toBeInTheDocument();
+            expect(screen.getByTestId('decklist-uploader')).toBeInTheDocument();
+            expect(screen.queryByTestId('deck-builder-importer')).not.toBeInTheDocument();
+            expect(screen.queryByText('Moxfield')).not.toBeInTheDocument();
+        });
+
+        it('shows them when the server is there', () => {
+            render(<UploadSection cardCount={0} />);
+
+            expect(screen.getAllByTestId('deck-builder-importer').length).toBeGreaterThan(0);
+            expect(screen.getByText('Moxfield')).toBeInTheDocument();
         });
     });
 });

@@ -1,12 +1,4 @@
-/**
- * Database Types
- * 
- * Stricter types for database settings and values.
- */
-
-/**
- * Allowed setting value types - stricter than generic Json type.
- */
+/** Stricter than Json. */
 export type SettingValue =
     | string
     | number
@@ -16,17 +8,11 @@ export type SettingValue =
     | Record<string, boolean>
     | Record<string, string>;
 
-/**
- * Interface for typed settings entries.
- */
 export interface TypedSetting<K extends string, V extends SettingValue> {
     id: K;
     value: V;
 }
 
-/**
- * Known setting keys and their types.
- */
 export type KnownSettings = {
     sortBy: string;
     sortOrder: 'asc' | 'desc';

@@ -3,7 +3,6 @@ import { create } from "zustand";
 type LoadingTask =
   | "Fetching cards"
   | "Processing Images"
-  | "Generating PDF"
   | "Uploading Images"
   | "Clearing Images"
   | "Exporting ZIP"
@@ -15,8 +14,7 @@ type Store = {
   loadingMessage: string | null;
   progress: number;
   onCancel: (() => void) | null;
-  // Counter that increments when image displayBlobs are updated
-  // Used to force useLiveQuery to re-fetch when Dexie observation fails
+  // Incremented when displayBlobs change: forces useLiveQuery to re-fetch when Dexie misses the update
   imageVersion: number;
   setLoadingTask: (loadingTask: LoadingTask) => void;
   setLoadingMessage: (message: string | null) => void;

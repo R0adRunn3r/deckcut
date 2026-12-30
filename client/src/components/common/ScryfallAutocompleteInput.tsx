@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { autocomplete } from '@/helpers/scryfallApi';
 
 interface ScryfallAutocompleteInputProps {
+    /** Returns card names for a typed prefix */
+    suggest: (prefix: string, signal?: AbortSignal) => Promise<string[]>;
     initialValue: string;
     onSelect: (cardName: string) => void;
     onCancel: () => void;
@@ -10,10 +11,11 @@ interface ScryfallAutocompleteInputProps {
 }
 
 export function ScryfallAutocompleteInput({
+    suggest,
     initialValue,
     onSelect,
     onCancel,
-    placeholder = 'Search Scryfall...',
+    placeholder = 'Search card name...',
     className,
 }: ScryfallAutocompleteInputProps) {
     const [query, setQuery] = useState(initialValue);
@@ -43,7 +45,7 @@ export function ScryfallAutocompleteInput({
             abortRef.current = controller;
             setIsLoading(true);
             try {
-                const results = await autocomplete(trimmed, controller.signal);
+                const results = await suggest(trimmed, controller.signal);
                 if (!controller.signal.aborted) {
                     setSuggestions(results.slice(0, 8));
                     setSelectedIndex(-1);
@@ -54,7 +56,7 @@ export function ScryfallAutocompleteInput({
                 if (!controller.signal.aborted) setIsLoading(false);
             }
         }, 200);
-    }, []);
+    }, [suggest]);
 
     useEffect(() => {
         return () => {
@@ -84,6 +86,7 @@ export function ScryfallAutocompleteInput({
             }
         } else if (e.key === 'Escape') {
             e.preventDefault();
+            e.stopPropagation(); // keeps the surrounding window open
             onCancel();
         }
     };
@@ -122,7 +125,7 @@ export function ScryfallAutocompleteInput({
                             type="button"
                             onMouseDown={(e) => handleSuggestionClick(name, e)}
                             className={`w-full text-left text-xs px-2 py-1.5 truncate transition-colors ${i === selectedIndex
-                                ? 'bg-blue-600 text-white'
+                                ? 'bg-gray-600 text-white'
                                 : 'text-gray-200 hover:bg-gray-700'
                                 }`}
                         >

@@ -1,84 +1,42 @@
 import { create } from "zustand";
 
 interface SelectionState {
-    /**
-     * Set of selected card UUIDs.
-     */
     selectedCards: Set<string>;
 
-    /**
-     * Set of flipped card UUIDs (for showing back face).
-     */
+    /** Cards showing their back face. */
     flippedCards: Set<string>;
 
-    /**
-     * Last clicked card index for shift+click range selection.
-     */
+    /** Anchor for shift+click range selection. */
     lastClickedIndex: number | null;
 
-    /**
-     * Whether we're in multi-select mode (e.g., user is holding Ctrl/Cmd).
-     */
     isMultiSelectMode: boolean;
 
-    /**
-     * Toggle a card's selection state.
-     */
     toggleSelection: (uuid: string, index?: number) => void;
 
-    /**
-     * Add a card to the selection.
-     */
     selectCard: (uuid: string, index?: number) => void;
 
-    /**
-     * Remove a card from the selection.
-     */
     deselectCard: (uuid: string) => void;
 
-    /**
-     * Select multiple cards.
-     */
+    /** Adds to the selection. */
     selectCards: (uuids: string[]) => void;
 
-    /**
-     * Select all cards from provided list.
-     */
+    /** Replaces the selection. */
     selectAll: (allUuids: string[]) => void;
 
-    /**
-     * Select range of cards between lastClickedIndex and current index.
-     */
+    /** Adds the cards between lastClickedIndex and `toIndex`. */
     selectRange: (allUuids: string[], toIndex: number) => void;
 
-    /**
-     * Clear all selection.
-     */
     clearSelection: () => void;
 
-    /**
-     * Set multi-select mode.
-     */
     setMultiSelectMode: (enabled: boolean) => void;
 
-    /**
-     * Get array of selected card UUIDs.
-     */
     getSelectedArray: () => string[];
 
-    /**
-     * Toggle flip state for a card. If cards are selected, flips all selected cards.
-     */
+    /** When the card is part of a multi-selection, the whole selection takes its new state. */
     toggleFlip: (uuid: string) => void;
 
-    /**
-     * Check if a card is flipped.
-     */
     isFlipped: (uuid: string) => boolean;
 
-    /**
-     * Explicitly set flip state for specific cards.
-     */
     setFlipped: (uuids: string[], isFlipped: boolean) => void;
 }
 
@@ -207,10 +165,7 @@ export const useSelectionStore = create<SelectionState>((set, get) => ({
     },
 }));
 
-/**
- * Initialize flip state from database.
- * Call this during app initialization to restore flip state.
- */
+/** Restores the flip state from the database; called at startup. */
 export async function initializeFlipState() {
     const { db } = await import('../db');
     const flippedCards = await db.cards

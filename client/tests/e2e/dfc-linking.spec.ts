@@ -1,4 +1,6 @@
 import { test, expect } from './fixtures';
+import { openApp, searchField, searchWindow } from './test-helpers';
+import type { Locator, Page } from '@playwright/test';
 
 /**
  * E2E tests for DFC (Double-Faced Card) back face linking.
@@ -10,10 +12,9 @@ test.describe('DFC Back Face Linking', () => {
     // Skip WebKit - consistently flaky
     test.skip(({ browserName }) => browserName === 'webkit', 'WebKit is flaky in this environment');
 
-    test('should link DFC back face when replacing card via Scryfall search', async ({ page, browserName }) => {
-        console.log(`[${browserName}] Starting DFC back face linking test (Scryfall)`);
-
-        await page.goto('/');
+    /** Add a card whose lookup fails, and click it: a failed card opens the card search directly */
+    async function openSearchFromFailedCard(page: Page) {
+        await openApp(page);
 
         // Add a typo card that we'll replace with a DFC
         const decklistInput = page.getByPlaceholder(/1x Sol Ring/);
@@ -23,163 +24,176 @@ test.describe('DFC Back Face Linking', () => {
         // Wait for the card to appear (it will be in error/lookup failed state)
         const cardOverlays = page.locator('[data-dnd-sortable-item]');
         await expect(cardOverlays).toHaveCount(1, { timeout: 30_000 });
-        console.log(`[${browserName}] Card added`);
+        await expect(cardOverlays.first().getByText('not found')).toBeVisible({ timeout: 30_000 });
 
-        // Click the card to open artwork modal
         await cardOverlays.first().click();
-        await expect(page.getByText('Select Artwork for')).toBeVisible({ timeout: 10000 });
-        console.log(`[${browserName}] Artwork modal opened`);
+        const searchInput = searchField(page);
+        await expect(searchInput).toBeVisible({ timeout: 10000 });
+        return { cardOverlays, searchInput };
+    }
 
-        // Click "Search for a different card..." button
-        const searchButton = page.getByRole('button', { name: 'Search for a different card...' });
-        await expect(searchButton).toBeVisible({ timeout: 5000 });
-        await searchButton.click();
+    /** Add a Forest and open the card search from its artwork window */
+    async function openSearchFromCard(page: Page) {
+        await openApp(page);
+        await page.getByPlaceholder(/1x Sol Ring/).fill('1x Forest');
+        await page.getByRole('button', { name: 'Fetch Cards' }).click();
+        const cardOverlays = page.locator('[data-dnd-sortable-item]');
+        await expect(cardOverlays).toHaveCount(1, { timeout: 30_000 });
+        await cardOverlays.first().click();
+        await expect(page.getByRole('heading', { name: 'Select Artwork for Forest' })).toBeVisible({ timeout: 10000 });
+        await page.getByRole('button', { name: 'Search for a different card...' }).click();
+        const searchInput = searchField(page);
+        await expect(searchInput).toBeVisible({ timeout: 10000 });
+        return { cardOverlays, searchInput };
+    }
 
-        // Wait for search input and search for a DFC
-        const searchInput = page.getByPlaceholder('Search card name...');
-        await expect(searchInput).toBeVisible({ timeout: 5000 });
+    /** Pick Huntmaster of the Fells in the open search, and check the card links its back face */
+    async function replaceWithHuntmaster(page: Page, cardOverlays: Locator, searchInput: Locator) {
+        // Search for a DFC
         await searchInput.fill('Huntmaster of the Fells');
         await page.keyboard.press('Enter');
-        console.log(`[${browserName}] Searching for Huntmaster of the Fells (DFC)`);
 
-        // Wait for search results
-        const artworkCards = page.getByTestId('artwork-card');
-        await expect(artworkCards.first()).toBeVisible({ timeout: 30000 });
-        console.log(`[${browserName}] Search results visible`);
+        // Click the first search result to select the DFC
+        const searchResults = searchWindow(page).getByTestId('artwork-card');
+        await expect(searchResults.first()).toBeVisible({ timeout: 30000 });
+        await searchResults.first().click();
 
-        // Click first search result to select the DFC
-        await artworkCards.first().click({ force: true });
+        // Back in the artwork window for the new card, with the chosen artwork highlighted
+        await expect(searchInput).toBeHidden({ timeout: 10000 });
+        await expect(page.getByRole('heading', { name: 'Select Artwork for Huntmaster of the Fells' })).toBeVisible({ timeout: 10000 });
+        await expect(page.getByTestId('artwork-card').filter({ has: page.locator('.ring-green-500') })).toBeVisible({ timeout: 30000 });
 
-        // Wait for modal to close and card to update
+        // Close the window
+        await page.keyboard.press('Escape');
         await expect(page.getByText('Select Artwork for')).toBeHidden({ timeout: 10000 });
-        console.log(`[${browserName}] Modal closed after selection`);
 
         // Verify card still exists
         await expect(cardOverlays).toHaveCount(1);
 
         // Click the flip button to show the back face
         const flipButton = page.getByTestId('flip-button');
-        await expect(flipButton).toBeVisible({ timeout: 5000 });
+        await expect(flipButton).toHaveAttribute('title', 'Show back', { timeout: 5000 });
         await flipButton.click();
-        console.log(`[${browserName}] Card flipped`);
 
-        // The flip button should now be highlighted (blue) indicating flipped state
+        // The flip button now offers the front again, highlighted (blue) in the flipped state
+        await expect(flipButton).toHaveAttribute('title', 'Show front', { timeout: 5000 });
         await expect(flipButton).toHaveClass(/bg-blue-500/, { timeout: 5000 });
-        console.log(`[${browserName}] Card confirmed flipped (blue flip button)`);
 
-        // Open the artwork modal again to verify back face tab shows DFC back name
+        // Open the artwork modal again: the back face is the DFC's own back
+        // (Huntmaster of the Fells transforms into Ravager of the Fells), not a cardback
         await cardOverlays.first().click();
         await expect(page.getByText('Select Artwork for')).toBeVisible({ timeout: 10000 });
-
-        // Look for the back face tab - should show "Ravager of the Fells" (Huntmaster's back face)
-        // or another DFC back name, not "Back" or default cardback name
-        const tabs = page.locator('[role="tab"], [role="tablist"] button, .tab');
-        const tabCount = await tabs.count();
-        console.log(`[${browserName}] Found ${tabCount} tabs in modal`);
-
-        // Check if there's a tab with the back face name (not "Back" generic)
-        // Huntmaster of the Fells transforms to "Ravager of the Fells"
-        const backTab = page.getByRole('tab', { name: /Ravager of the Fells|Back:/ });
-        const hasBackTab = await backTab.count();
-        console.log(`[${browserName}] Back face tab found: ${hasBackTab > 0}`);
-
-        // If we can see tabs, verify it's a DFC tab not default cardback
-        if (tabCount >= 2) {
-            // The second tab should be the back face
-            const secondTabText = await tabs.nth(1).textContent();
-            console.log(`[${browserName}] Second tab text: "${secondTabText}"`);
-            // DFC tabs typically show the back face name, not just "Back"
-            // Default cardback would show "Cardback" or "Back"
-            expect(secondTabText).not.toMatch(/^Back$/);
-            expect(secondTabText).not.toMatch(/Cardback/i);
-        }
+        await expect(page.getByRole('button', { name: 'Ravager of the Fells Tab' })).toBeVisible();
 
         // Close modal
         await page.keyboard.press('Escape');
-        console.log(`[${browserName}] Test completed successfully!`);
+    }
+
+    test('should link DFC back face when replacing card via Scryfall search', async ({ page }) => {
+        const { cardOverlays, searchInput } = await openSearchFromCard(page);
+        await replaceWithHuntmaster(page, cardOverlays, searchInput);
     });
 
-    test('should link DFC back face when replacing card via MPC search', async ({ page, browserName }) => {
-        console.log(`[${browserName}] Starting DFC back face linking test (MPC)`);
+    /** Every card as the app's database holds it */
+    async function storedCards(page: Page) {
+        return page.evaluate(() => new Promise<{ name: string; set?: string; imageId?: string; linkedFrontId?: string }[]>((resolve, reject) => {
+            const open = indexedDB.open('DeckcutDB');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const all = open.result.transaction('cards').objectStore('cards').getAll();
+                all.onerror = () => reject(all.error);
+                all.onsuccess = () => {
+                    open.result.close();
+                    resolve(all.result);
+                };
+            };
+        }));
+    }
 
-        await page.goto('/');
+    // The artwork window's own lookup for the failed name ("Seph" guesses Atraxa, Grand Unifier) can finish after the
+    // replacement: it must not overwrite the new card's front (which would leave Atraxa with Ravager's back).
+    // Two ways of being late: the guess itself, or the print the window fetches to apply it (Atraxa, ONE 196).
+    for (const slow of ['the guess', 'the print of the guess'] as const) {
+        test(`should link DFC back face when replacing a card whose lookup failed, and ${slow} answers late`, async ({ page }) => {
+            let asked = false;
+            let answered = false;
+            await page.route(
+                (url) => url.hostname === 'api.scryfall.com' && (slow === 'the guess'
+                    ? url.pathname === '/cards/search' && url.searchParams.get('q') === 'Seph'
+                    : url.pathname === '/cards/one/196'),
+                async (route) => {
+                    asked = true;
+                    await new Promise((resolve) => setTimeout(resolve, 5000));
+                    await route.fallback();
+                    answered = true;
+                },
+            );
+            const { cardOverlays, searchInput } = await openSearchFromFailedCard(page);
+            if (slow === 'the print of the guess') {
+                // The window has its guess and is applying it (the slow print is on its way) when the other card is chosen
+                await expect(page.getByRole('heading', { name: 'Select Artwork for Atraxa, Grand Unifier' })).toBeVisible({ timeout: 30000 });
+                await expect.poll(() => asked, { timeout: 15000 }).toBe(true);
+            }
+            await replaceWithHuntmaster(page, cardOverlays, searchInput);
 
-        // Add a typo card
-        const decklistInput = page.getByPlaceholder(/1x Sol Ring/);
-        await decklistInput.fill('1x Seph');
-        await page.getByRole('button', { name: 'Fetch Cards' }).click();
+            // The late answer has arrived and has had time to be applied
+            expect(asked).toBe(true);
+            await expect.poll(() => answered, { timeout: 20000 }).toBe(true);
+            await page.waitForTimeout(2000);
 
-        // Wait for card
-        const cardOverlays = page.locator('[data-dnd-sortable-item]');
-        await expect(cardOverlays).toHaveCount(1, { timeout: 30_000 });
-        console.log(`[${browserName}] Card added`);
+            // The card is still the one chosen: its name, its picture and its own back
+            const stored = await storedCards(page);
+            const front = stored.find((card) => !card.linkedFrontId);
+            const back = stored.find((card) => !!card.linkedFrontId);
+            expect(stored).toHaveLength(2);
+            expect(front?.name).toContain('Huntmaster of the Fells');
+            expect(front?.imageId).toContain('cards.scryfall.io');
+            expect(back?.name).toBe('Ravager of the Fells');
+            expect(back?.imageId).toContain('/back/');
+            expect(JSON.stringify(stored)).not.toContain('Atraxa');
 
-        // Click card to open modal
-        await cardOverlays.first().click();
-        await expect(page.getByText('Select Artwork for')).toBeVisible({ timeout: 10000 });
+            // And the window says so when opened again
+            await page.getByTestId('flip-button').click();
+            await cardOverlays.first().click();
+            await expect(page.getByRole('heading', { name: 'Select Artwork for Huntmaster of the Fells' })).toBeVisible({ timeout: 10000 });
+            await expect(page.getByTestId('artwork-card').filter({ has: page.locator('.ring-green-500') })).toBeVisible({ timeout: 30000 });
+        });
+    }
+
+    test('should link DFC back face when replacing card via MPC search', async ({ page }) => {
+        const { cardOverlays, searchInput } = await openSearchFromCard(page);
 
         // Switch to MPC art source
-        const mpcToggle = page.getByRole('button', { name: /MPC/i });
-        if (await mpcToggle.isVisible()) {
-            await mpcToggle.click();
-            console.log(`[${browserName}] Switched to MPC source`);
-        }
+        await searchWindow(page).getByRole('button', { name: 'MPC Autofill', exact: true }).click();
+        await expect(page.getByPlaceholder('Search MPC Autofill...')).toBeVisible();
 
-        // Click search button
-        const searchButton = page.getByRole('button', { name: 'Search for a different card...' });
-        await expect(searchButton).toBeVisible({ timeout: 5000 });
-        await searchButton.click();
-
-        // Search for a DFC in MPC
-        const searchInput = page.getByPlaceholder('Search card name...');
-        await expect(searchInput).toBeVisible({ timeout: 5000 });
-        await searchInput.fill('Jace, Vryn');
+        // Search for a DFC in MPC (MPC Autofill finds nothing for a partial name such as "Jace, Vryn")
+        await searchInput.fill("Jace, Vryn's Prodigy");
         await page.keyboard.press('Enter');
-        console.log(`[${browserName}] Searching for Jace, Vryn's Prodigy (DFC) in MPC`);
 
-        // Wait for MPC search results
-        // MPC uses different result format
-        const mpcResults = page.locator('[data-testid="mpc-card"], [data-testid="artwork-card"], .group.cursor-pointer');
+        // Wait for MPC search results and click the first
+        const mpcResults = searchWindow(page).getByTestId('artwork-card');
+        await expect(mpcResults.first()).toBeVisible({ timeout: 30000 });
+        await mpcResults.first().click();
 
-        // Wait up to 30 seconds for results
-        let found = false;
-        for (let i = 0; i < 30 && !found; i++) {
-            const count = await mpcResults.count();
-            if (count > 0) {
-                found = true;
-                console.log(`[${browserName}] Found ${count} MPC results`);
-            } else {
-                await page.waitForTimeout(1000);
-            }
-        }
-
-        if (!found) {
-            console.log(`[${browserName}] No MPC results found, skipping MPC-specific verification`);
-            // Take screenshot for debugging
-            await page.screenshot({ path: `test-results/dfc-mpc-no-results-${browserName}.png` });
-            // Skip MPC test if no results (API might not have this card)
-            test.skip();
-            return;
-        }
-
-        // Click first result
-        await mpcResults.first().click({ force: true });
-
-        // Wait for modal to close
+        // The search closes on an MPC choice, back to the artwork window, where the back face
+        // is the DFC's own back (Jace, Telepath Unbound), not a cardback; then close the window
+        await expect(searchInput).toBeHidden({ timeout: 10000 });
+        // The back face comes after a card lookup, which waits its turn at the gateway when the suite runs in parallel
+        await expect(page.getByRole('button', { name: 'Jace, Telepath Unbound Tab' })).toBeVisible({ timeout: 30000 });
+        await page.keyboard.press('Escape');
         await expect(page.getByText('Select Artwork for')).toBeHidden({ timeout: 10000 });
-        console.log(`[${browserName}] Modal closed after MPC selection`);
 
         // Verify card exists
         await expect(cardOverlays).toHaveCount(1);
 
         // Flip the card
         const flipButton = page.getByTestId('flip-button');
-        await expect(flipButton).toBeVisible({ timeout: 5000 });
+        await expect(flipButton).toHaveAttribute('title', 'Show back', { timeout: 5000 });
         await flipButton.click();
-        console.log(`[${browserName}] Card flipped`);
 
         // Verify flipped state
+        await expect(flipButton).toHaveAttribute('title', 'Show front', { timeout: 5000 });
         await expect(flipButton).toHaveClass(/bg-blue-500/, { timeout: 5000 });
-        console.log(`[${browserName}] MPC DFC test completed`);
     });
 });

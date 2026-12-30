@@ -1,17 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { PageViewFloatingControls } from "./PageViewFloatingControls";
-import { usePageViewSettings } from "@/hooks/usePageViewSettings";
-import { useCardEditorModalStore } from "@/store";
+import { useUserPreferencesStore } from "@/store/userPreferences";
+import { useCardEditorModalStore } from "@/store/cardEditorModal";
 
-// Mock dependencies
-vi.mock("@/hooks/usePageViewSettings", () => ({
-    usePageViewSettings: vi.fn(),
-}));
+// Expose only the card editor store, so the barrel does not pull in every other store
+vi.mock("@/store", async () => {
+    const { useCardEditorModalStore } = await import("@/store/cardEditorModal");
+    return { useCardEditorModalStore };
+});
 
-vi.mock("@/store", () => ({
-    useCardEditorModalStore: vi.fn(),
-}));
+// Panel layout is read by usePageViewSettings from the user preferences store
+function setPanels(panels: {
+    settingsPanelWidth: number;
+    isSettingsPanelCollapsed: boolean;
+    uploadPanelWidth: number;
+    isUploadPanelCollapsed: boolean;
+}) {
+    useUserPreferencesStore.setState({
+        preferences: { id: "default", settings: {}, favoriteCardbacks: [], ...panels },
+    });
+}
 
 vi.mock("../ZoomControls", () => ({
     ZoomControls: () => <div data-testid="zoom-controls">ZoomControls</div>,
@@ -25,17 +34,13 @@ describe("PageViewFloatingControls", () => {
     beforeEach(() => {
         vi.clearAllMocks();
 
-        // Default mocks
-        vi.mocked(usePageViewSettings).mockReturnValue({
+        setPanels({
             settingsPanelWidth: 300,
             isSettingsPanelCollapsed: false,
             uploadPanelWidth: 300,
             isUploadPanelCollapsed: false,
         });
-
-        vi.mocked(useCardEditorModalStore).mockImplementation((selector: (state: { open: boolean }) => unknown) => selector({
-            open: false,
-        }));
+        useCardEditorModalStore.setState({ open: false });
     });
 
     describe("common visibility logic", () => {
@@ -46,9 +51,7 @@ describe("PageViewFloatingControls", () => {
         });
 
         it("should return null if card editor is open", () => {
-            vi.mocked(useCardEditorModalStore).mockImplementation((selector: (state: { open: boolean }) => unknown) => selector({
-                open: true,
-            }));
+            useCardEditorModalStore.setState({ open: true });
             render(<PageViewFloatingControls hasCards={true} mobile={false} />);
             expect(screen.queryByTestId("zoom-controls")).toBeNull();
         });
@@ -70,7 +73,7 @@ describe("PageViewFloatingControls", () => {
         });
 
         it("should position based on panel state (collapsed)", () => {
-            vi.mocked(usePageViewSettings).mockReturnValue({
+            setPanels({
                 settingsPanelWidth: 300,
                 isSettingsPanelCollapsed: true,
                 uploadPanelWidth: 300,

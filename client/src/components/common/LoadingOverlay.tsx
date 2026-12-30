@@ -52,7 +52,7 @@ export default function LoadingOverlay({ task, progress, onCancel }: LoadingOver
           )}
         </div>
         <div className="mt-4 flex items-center justify-between">
-          <div className="text-sm text-gray-600 dark:text-gray-400">
+          <div className="text-sm text-gray-600 dark:text-gray-300">
             Elapsed: {formatTime(elapsedTime)}
           </div>
           {onCancel && (

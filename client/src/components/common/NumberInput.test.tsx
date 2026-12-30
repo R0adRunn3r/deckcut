@@ -11,6 +11,8 @@ vi.mock('flowbite-react', () => ({
 vi.mock('lucide-react', () => ({
     ChevronUp: ({ className }: { className?: string }) => <span data-testid="chevron-up" className={className}>▲</span>,
     ChevronDown: ({ className }: { className?: string }) => <span data-testid="chevron-down" className={className}>▼</span>,
+    Plus: ({ className }: { className?: string }) => <span data-testid="plus" className={className}>+</span>,
+    Minus: ({ className }: { className?: string }) => <span data-testid="minus" className={className}>-</span>,
 }));
 
 import { NumberInput } from './NumberInput';
@@ -39,6 +41,17 @@ describe('NumberInput', () => {
         it('should render decrement button', () => {
             render(<NumberInput />);
             expect(screen.getByTestId('chevron-down')).toBeDefined();
+        });
+
+        it('gives a finger two named 44 px steppers side by side, minus first', () => {
+            render(<NumberInput />);
+            const plus = screen.getByRole('button', { name: 'Increase' });
+            const minus = screen.getByRole('button', { name: 'Decrease' });
+            expect(plus.parentElement!.className).toContain('pointer-coarse:flex-row');
+            expect(plus.parentElement!.className).toContain('pointer-coarse:w-[88px]');
+            expect(minus.className).toContain('pointer-coarse:order-first');
+            expect(screen.getByTestId('plus').className).toContain('pointer-coarse:block');
+            expect(screen.getByTestId('chevron-up').className).toContain('pointer-coarse:hidden');
         });
 
         it('should apply className', () => {
@@ -172,6 +185,76 @@ describe('NumberInput', () => {
             });
 
             expect(onChange.mock.calls.length).toBe(callCount);
+        });
+    });
+
+    describe('typed as text with a dot', () => {
+        it('is a text field for decimals, whatever the browser language', () => {
+            render(<NumberInput decimalText value="2.5" onChange={() => {}} />);
+            const input = screen.getByTestId('text-input') as HTMLInputElement;
+            expect(input.type).toBe('text');
+            expect(input.getAttribute('inputmode')).toBe('decimal');
+            expect(input.value).toBe('2.5');
+        });
+
+        it('steps with the arrow keys within its limits, like a number field', () => {
+            const onChange = vi.fn();
+            const onKeyDown = vi.fn();
+            render(<NumberInput decimalText defaultValue="2.5" step={0.125} min={0.4} max={2.6} onChange={onChange} onKeyDown={onKeyDown} />);
+            const input = screen.getByTestId('text-input') as HTMLInputElement;
+            fireEvent.keyDown(input, { key: 'ArrowDown' });
+            expect(input.value).toBe('2.375');
+            expect(onChange).toHaveBeenCalledTimes(1);
+            fireEvent.keyDown(input, { key: 'ArrowUp' });
+            fireEvent.keyDown(input, { key: 'ArrowUp' });
+            // 2.625 would pass the maximum: the step stops on it
+            expect(input.value).toBe('2.6');
+            fireEvent.keyDown(input, { key: 'Enter' });
+            expect(onKeyDown).toHaveBeenCalledTimes(4);
+        });
+
+        it('takes a value beyond a limit to that limit, with the arrows and with the buttons', () => {
+            const onChange = vi.fn();
+            render(<NumberInput decimalText defaultValue="300" step={1} min={10} max={277.4} onChange={onChange} />);
+            const input = screen.getByTestId('text-input') as HTMLInputElement;
+            fireEvent.keyDown(input, { key: 'ArrowDown' });
+            expect(input.value).toBe('277.4');
+            input.value = '300';
+            fireEvent.keyDown(input, { key: 'ArrowUp' });
+            expect(input.value).toBe('277.4');
+            input.value = '4';
+            const plus = screen.getByRole('button', { name: 'Increase' });
+            fireEvent.mouseDown(plus);
+            fireEvent.mouseUp(plus);
+            expect(input.value).toBe('10');
+            expect(onChange).toHaveBeenCalledTimes(3);
+        });
+
+        it('puts the value in use in an empty or unreadable field', () => {
+            render(<NumberInput decimalText defaultValue="" step={1} min={10} max={277.4} emptyValue="88" />);
+            const input = screen.getByTestId('text-input') as HTMLInputElement;
+            fireEvent.keyDown(input, { key: 'ArrowUp' });
+            expect(input.value).toBe('88');
+            input.value = 'abc';
+            const minus = screen.getByRole('button', { name: 'Decrease' });
+            fireEvent.mouseDown(minus);
+            fireEvent.mouseUp(minus);
+            expect(input.value).toBe('88');
+        });
+
+        it('keeps the decimals typed: 88.9 and one step of 1 is 89.9', () => {
+            render(<NumberInput decimalText defaultValue="88.9" step={1} />);
+            const input = screen.getByTestId('text-input') as HTMLInputElement;
+            fireEvent.keyDown(input, { key: 'ArrowUp' });
+            expect(input.value).toBe('89.9');
+        });
+
+        it('leaves the arrow keys to the browser in a number field', () => {
+            render(<NumberInput defaultValue="2" />);
+            const input = screen.getByTestId('text-input') as HTMLInputElement;
+            expect(input.type).toBe('number');
+            fireEvent.keyDown(input, { key: 'ArrowUp' });
+            expect(input.value).toBe('2');
         });
     });
 });

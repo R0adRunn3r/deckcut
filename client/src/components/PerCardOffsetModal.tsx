@@ -1,495 +1,360 @@
-import { Modal, ModalHeader, ModalBody, ModalFooter, Label, Button, Checkbox } from "flowbite-react";
-import { useState, useCallback, useMemo } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Download, Eye, Undo2, X } from "lucide-react";
 import { useSettingsStore } from "@/store/settings";
 import { settingsToCuttingTemplate, downloadCuttingTemplatePDF, generateCuttingTemplatePDFBlob } from "@/helpers/exportCuttingTemplate";
-import { StyledSlider } from "@/components/common/StyledSlider";
 import { CONSTANTS } from "@/constants/commonConstants";
+import { Dialog } from "@/components/TwoSided/common/Dialog";
+import { NumberField } from "@/components/TwoSided/common/NumberField";
+import { revealNearest } from "@/components/common/revealNearest";
+import { focusRing, ghostButton, hintClass, labelClass, neutralButton, primaryButton } from "@/components/TwoSided/common/styles";
+
+const S = {
+    title: "Adjust single positions",
+    close: "Close",
+    lead: "Move the back of one position on the sheet, when only that one lands off.",
+    positions: "Positions on the sheet",
+    pickHint: "Choose a position to move its back.",
+    multiHint: "Ctrl+click (⌘+click on a Mac) chooses more than one.",
+    position: (n: number) => `Position ${n}`,
+    several: (n: number) => `${n} positions`,
+    place: (row: number, col: number) => `Row ${row}, column ${col}`,
+    severalNote: "They all take these values.",
+    positionLabel: (n: number, row: number, col: number, moved: boolean) =>
+        `Position ${n}, row ${row}, column ${col}${moved ? ", moved" : ""}`,
+    moved: "Moved",
+    across: "Across (mm)",
+    down: "Down (mm)",
+    turn: "Turn (degrees)",
+    direction: "Plus moves the back right, down and clockwise, as you look at the back.",
+    stepUp: (label: string) => `Increase ${label}`,
+    stepDown: (label: string) => `Decrease ${label}`,
+    resetSelected: "Put back in place",
+    resetAll: "Reset all positions",
+    preview: "Preview test PDF",
+    backToPositions: "Back to the positions",
+    download: "Download test PDF",
+    cutGuides: "Cut guides in the test PDF",
+    previewTitle: "Test PDF",
+    making: "Making the preview…",
+    done: "Done",
+};
 
 interface PerCardOffsetModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+    isOpen: boolean;
+    onClose: () => void;
 }
 
+type Offset = { x: number; y: number; rotation: number };
+const ZERO: Offset = { x: 0, y: 0, rotation: 0 };
+
+/** A number field and a slider for the same value; a double click on the slider resets it to 0. */
+function OffsetControl({ label, value, onChange, sliderMin, sliderMax, fieldLimit }: {
+    label: string;
+    value: number;
+    onChange: (v: number) => void;
+    sliderMin: number;
+    sliderMax: number;
+    fieldLimit: number;
+}) {
+    return (
+        <div className="flex flex-col gap-1.5">
+            <NumberField
+                label={label}
+                value={value}
+                onCommit={onChange}
+                step={0.1}
+                min={-fieldLimit}
+                max={fieldLimit}
+                increaseLabel={S.stepUp(label)}
+                decreaseLabel={S.stepDown(label)}
+            />
+            <input
+                type="range"
+                aria-label={label}
+                min={sliderMin}
+                max={sliderMax}
+                step={0.1}
+                value={Math.max(sliderMin, Math.min(sliderMax, value))}
+                onChange={(e) => onChange(Number(e.target.value))}
+                onDoubleClick={() => onChange(0)}
+                className="editor-slider w-full"
+            />
+        </div>
+    );
+}
+
+/** Moves the backs of single positions of the sheet, in addition to the project's back offset. */
 export function PerCardOffsetModal({ isOpen, onClose }: PerCardOffsetModalProps) {
-  const columns = useSettingsStore((state) => state.columns);
-  const rows = useSettingsStore((state) => state.rows);
-  const bleedEdge = useSettingsStore((state) => state.bleedEdge);
-  const bleedEdgeWidth = useSettingsStore((state) => state.bleedEdgeWidth);
-  const bleedEdgeUnit = useSettingsStore((state) => state.bleedEdgeUnit);
-  const perCardBackOffsets = useSettingsStore((state) => state.perCardBackOffsets);
-  const bulkSetPerCardBackOffsets = useSettingsStore((state) => state.bulkSetPerCardBackOffsets);
-  const clearPerCardBackOffsets = useSettingsStore((state) => state.clearPerCardBackOffsets);
+    const ids = useId();
+    const columns = useSettingsStore((state) => state.columns);
+    const rows = useSettingsStore((state) => state.rows);
+    const cardWidthMm = useSettingsStore((state) => state.cardWidthMm);
+    const cardHeightMm = useSettingsStore((state) => state.cardHeightMm);
+    const cardCornerRadiusMm = useSettingsStore((state) => state.cardCornerRadiusMm);
+    const bleedEdge = useSettingsStore((state) => state.bleedEdge);
+    const bleedEdgeWidth = useSettingsStore((state) => state.bleedEdgeWidth);
+    const bleedEdgeUnit = useSettingsStore((state) => state.bleedEdgeUnit);
+    const perCardBackOffsets = useSettingsStore((state) => state.perCardBackOffsets);
+    const bulkSetPerCardBackOffsets = useSettingsStore((state) => state.bulkSetPerCardBackOffsets);
+    const clearPerCardBackOffsets = useSettingsStore((state) => state.clearPerCardBackOffsets);
 
-  // Get all settings needed for cutting template export
-  const pageWidth = useSettingsStore((state) => state.pageWidth);
-  const pageHeight = useSettingsStore((state) => state.pageHeight);
-  const pageUnit = useSettingsStore((state) => state.pageSizeUnit);
-  const pageOrientation = useSettingsStore((state) => state.pageOrientation);
-  const cardSpacingMm = useSettingsStore((state) => state.cardSpacingMm);
-  const cardPositionX = useSettingsStore((state) => state.cardPositionX);
-  const cardPositionY = useSettingsStore((state) => state.cardPositionY);
+    // For the test PDF
+    const pageWidth = useSettingsStore((state) => state.pageWidth);
+    const pageHeight = useSettingsStore((state) => state.pageHeight);
+    const pageUnit = useSettingsStore((state) => state.pageSizeUnit);
+    const pageOrientation = useSettingsStore((state) => state.pageOrientation);
+    const cardSpacingMm = useSettingsStore((state) => state.cardSpacingMm);
+    const cardPositionX = useSettingsStore((state) => state.cardPositionX);
+    const cardPositionY = useSettingsStore((state) => state.cardPositionY);
 
-  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
-  const [lastSelectedIndex, setLastSelectedIndex] = useState<number | null>(null);
-  const [includeCutGuides, setIncludeCutGuides] = useState(true);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
+    const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
+    const [lastSelectedIndex, setLastSelectedIndex] = useState<number | null>(null);
+    const [includeCutGuides, setIncludeCutGuides] = useState(true);
+    const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
+    const controlsRef = useRef<HTMLElement>(null);
+    const gridRef = useRef<HTMLDivElement>(null);
 
-  // Convert bleed to mm
-  const bleedMm = bleedEdge
-    ? (bleedEdgeUnit === 'in' ? bleedEdgeWidth * CONSTANTS.MM_PER_IN : bleedEdgeWidth)
-    : 0;
+    useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
 
-  // Cleanup preview URL on unmount or close
-  const cleanupPreview = useCallback(() => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
-    }
-  }, [previewUrl]);
+    const handleClose = useCallback(() => {
+        setPreviewUrl(null);
+        setViewMode("edit");
+        onClose();
+    }, [onClose]);
 
-  // Clean up when modal closes (or unmounts)
-  const handleClose = useCallback(() => {
-    cleanupPreview();
-    setViewMode('edit');
-    onClose();
-  }, [cleanupPreview, onClose]);
+    const bleedMm = bleedEdge ? (bleedEdgeUnit === "in" ? bleedEdgeWidth * CONSTANTS.MM_PER_IN : bleedEdgeWidth) : 0;
+    const slotWidthMm = cardWidthMm + 2 * bleedMm;
+    const slotHeightMm = cardHeightMm + 2 * bleedMm;
 
-  // Card slot size (content + bleed)
-  const slotWidthMm = CONSTANTS.CARD_WIDTH_MM + 2 * bleedMm;
-  const slotHeightMm = CONSTANTS.CARD_HEIGHT_MM + 2 * bleedMm;
-
-  // Grid positions
-  const gridPositions = useMemo(() => {
-    const positions: Array<{ index: number; row: number; col: number }> = [];
-    for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < columns; col++) {
-        positions.push({ index: row * columns + col, row, col });
-      }
-    }
-    return positions;
-  }, [rows, columns]);
-
-  const toggleSelection = useCallback((index: number, multiSelect: boolean) => {
-    setSelectedIndices(prev => {
-      const next = new Set(prev);
-      if (multiSelect) {
-        if (next.has(index)) {
-          next.delete(index);
-        } else {
-          next.add(index);
+    const gridPositions = useMemo(() => {
+        const positions: Array<{ index: number; row: number; col: number }> = [];
+        for (let row = 0; row < rows; row++) {
+            for (let col = 0; col < columns; col++) positions.push({ index: row * columns + col, row, col });
         }
-      } else {
-        next.clear();
-        next.add(index);
-      }
-      return next;
-    });
-    setLastSelectedIndex(index);
-  }, []);
+        return positions;
+    }, [rows, columns]);
 
-  // Use the last selected index for displaying current values (if contained in selection),
-  // otherwise fallback to the first one in the set, or null
-  const displayIndex = useMemo(() => {
-    if (lastSelectedIndex !== null && selectedIndices.has(lastSelectedIndex)) {
-      return lastSelectedIndex;
-    }
-    if (selectedIndices.size > 0) {
-      // Fallback to arbitrary first element
-      return selectedIndices.values().next().value;
-    }
-    return null;
-  }, [selectedIndices, lastSelectedIndex]);
+    const toggleSelection = useCallback((index: number, multiSelect: boolean) => {
+        setSelectedIndices((prev) => {
+            const next = new Set(prev);
+            if (multiSelect) {
+                if (next.has(index)) next.delete(index);
+                else next.add(index);
+            } else {
+                next.clear();
+                next.add(index);
+            }
+            return next;
+        });
+        setLastSelectedIndex(index);
+    }, []);
 
-  const selectedOffset = displayIndex !== null ? perCardBackOffsets[displayIndex!] : null;
+    // The position whose values are shown: the one selected last, if it still is
+    const displayIndex = useMemo(() => {
+        if (lastSelectedIndex !== null && selectedIndices.has(lastSelectedIndex)) return lastSelectedIndex;
+        if (selectedIndices.size > 0) return selectedIndices.values().next().value ?? null;
+        return null;
+    }, [selectedIndices, lastSelectedIndex]);
 
-  const handleOffsetChange = useCallback((field: 'x' | 'y' | 'rotation', value: number) => {
-    if (selectedIndices.size === 0) return;
+    // On mobile the values are below the grid: scrolls to them, keeping the selected position in view
+    useEffect(() => {
+        if (displayIndex === null) return;
+        revealNearest(controlsRef.current, gridRef.current?.querySelector<HTMLElement>(`[data-position="${displayIndex}"]`));
+    }, [displayIndex]);
 
-    const indices = Array.from(selectedIndices);
-    // Logic: Absolute set. All selected cards get set to this value.
-    // To properly support "bulk set", we need to apply the change to all.
-    // However, if we simply iterate and call setPerCardBackOffset, we get multiple undo entries.
-    // We should use bulkSetPerCardBackOffsets if available (it is now).
+    const selectedOffset: Offset = (displayIndex !== null ? perCardBackOffsets[displayIndex] : null) ?? ZERO;
 
-    // We need to construct a map? No, bulkSetPerCardBackOffsets implementation likely takes one offset object and applies it to all indices?
-    // Let's check my implementation of bulkSetPerCardBackOffsets...
-    // It takes (indices: number[], offset: {...}).
-    // But wait, if I change X, I want to keep Y/Rotation for each card?
-    // Or do I want to set X for all cards to `value`, and keep their individual Y/Rotation?
-    // The current bulkSet implementation I wrote:
-    //    indices.forEach(index => newOffsets[index] = offset);
-    // It REPLACES the entire offset object with the passed `offset`.
-    // This destroys Y/Rotation if I only pass X updates in a new object.
-    // That's tricky. The `bulkSet` I implemented is destructive.
-    // I should modify `handleOffsetChange` to merge properly, OR update `bulkSet` to be smarter or assume I pass fully merged objects?
-    // No, I can't pass different objects to `bulkSet` (it takes one 'offset' arg).
-    // So `bulkSet` works if I want to set ALL properties to the same value.
-    // But here I'm dragging ONE slider.
-    // If I drag X, I want to update X for all selected cards, typically maintaining their specific Y/Rotation?
-    // Actually, "Group Editing" usually implies setting them all to the same value.
-    // If cards have different Ys, and I set X, do I lose the Ys?
-    // With my current `bulkSet` implementation: YES, I lose them if I don't pass the full object.
-    // But I can't pass a "merged" object that respects individual previous Ys because `bulkSet` applies the SAME object to all.
-    // ISSUE: My `bulkSet` implementation is too simple for "Patching" a single field across mostly-different objects.
-    //
-    // ALTERNATIVE: Iterate and call `setPerCardBackOffset` individually.
-    // Downside: Multiple undo steps.
-    //
-    // REVISED PLAN:
-    // Update `bulkSetPerCardBackOffsets` to take a PARTIAL offset and merge it?
-    // "bulkSetPerCardBackOffsets: (indices: number[], offsetUpdate: Partial<Offset>) => ..."
-    // Store implementation:
-    //    indices.forEach(index => {
-    //       newOffsets[index] = { ...newOffsets[index], ...offsetUpdate };
-    //    });
-    // This would allow updating just X while keeping individual Ys.
-    //
-    // Given I can't easily change the store implementation right now without another tool call (and I'm in the middle of editing Component),
-    // I will stick to the existing store signature BUT I must pass a complete object.
-    // Since I can't preserve individual Ys with `newOffsets[index] = offset`, setting X will effectively reset Y/Rot to whatever I pass.
-    // This is "Absolute Assignment".
-    // If the user consciously selects multiple cards, standard behavior for property inspectors (like Unity/Figma) for "Mixed" values is:
-    // dragging a slider sets that property for all, usually preserving others.
-    // But since my store tool call `bulkSet` replaces the object...
-    // I should probably iterate and call `setPerCardBackOffset` for now, even if it spams Undo.
-    // OR: I can read the state here (I have `perCardBackOffsets`), merge it myself locally?
-    // No, `setPerCardBackBackOffset` is atomic.
-    //
-    // WAIT. I just added `bulkSetPerCardBackOffsets`. I can change it!
-    // But I already finalized the store edit.
-    //
-    // WORKAROUND:
-    // Uses `selectedIndex` (single) model for the "Current" value shown.
-    // For the update:
-    // If I use `bulkSet`, I apply `offset` to all.
-    // I will construct `offset` using `{ x: 0, y: 0, rotation: 0, ...currentOfDisplayIndex, [field]: value }`.
-    // Effectively, this syncs ALL properties of the selected cards to match the primary selection, except the one being changed (which matches too).
-    // This is acceptable for a "Sync Settings" style multi-select. "Make all these cards look like THIS one".
-    // 
+    // Every selected position takes all the values shown, not only the changed one, in one undo step
+    const handleOffsetChange = useCallback((field: keyof Offset, value: number) => {
+        if (selectedIndices.size === 0 || displayIndex === null) return;
+        const currentBase = perCardBackOffsets[displayIndex] ?? ZERO;
+        bulkSetPerCardBackOffsets(Array.from(selectedIndices), { ...currentBase, [field]: value });
+    }, [selectedIndices, displayIndex, perCardBackOffsets, bulkSetPerCardBackOffsets]);
 
-    // Construct the new standard offset based on the display card
-    const currentBase = perCardBackOffsets[displayIndex!] || { x: 0, y: 0, rotation: 0 };
-    const newOffset = {
-      ...currentBase,
-      [field]: value
-    };
+    const handleResetCurrent = useCallback(() => {
+        if (selectedIndices.size === 0) return;
+        bulkSetPerCardBackOffsets(Array.from(selectedIndices), ZERO);
+    }, [selectedIndices, bulkSetPerCardBackOffsets]);
 
-    bulkSetPerCardBackOffsets(indices, newOffset);
+    const handleResetAll = useCallback(() => {
+        clearPerCardBackOffsets();
+        setSelectedIndices(new Set());
+        setLastSelectedIndex(null);
+    }, [clearPerCardBackOffsets]);
 
-  }, [selectedIndices, displayIndex, perCardBackOffsets, bulkSetPerCardBackOffsets]);
+    const templateSettings = useCallback(() => {
+        const settings = settingsToCuttingTemplate(
+            pageWidth, pageHeight, pageUnit, columns, rows,
+            bleedEdge, bleedEdgeWidth, bleedEdgeUnit,
+            cardSpacingMm, cardPositionX, cardPositionY,
+            pageOrientation === "portrait",
+            { widthMm: cardWidthMm, heightMm: cardHeightMm, cornerRadiusMm: cardCornerRadiusMm },
+        );
+        settings.perCardOffsets = perCardBackOffsets;
+        settings.includeCutGuides = includeCutGuides;
+        return settings;
+    }, [
+        pageWidth, pageHeight, pageUnit, pageOrientation, columns, rows,
+        bleedEdge, bleedEdgeWidth, bleedEdgeUnit,
+        cardSpacingMm, cardPositionX, cardPositionY,
+        perCardBackOffsets, includeCutGuides,
+        cardWidthMm, cardHeightMm, cardCornerRadiusMm,
+    ]);
 
-  const handleResetCurrent = useCallback(() => {
-    if (selectedIndices.size === 0) return;
-    const indices = Array.from(selectedIndices);
-    bulkSetPerCardBackOffsets(indices, { x: 0, y: 0, rotation: 0 });
-  }, [selectedIndices, bulkSetPerCardBackOffsets]);
+    const handleExportTemplate = useCallback(async () => {
+        await downloadCuttingTemplatePDF(templateSettings());
+    }, [templateSettings]);
 
-  const handleResetAll = useCallback(() => {
-    clearPerCardBackOffsets();
-    setSelectedIndices(new Set());
-    setLastSelectedIndex(null);
-  }, [clearPerCardBackOffsets]);
+    const handlePreviewTemplate = useCallback(async () => {
+        setViewMode("preview");
+        const blob = await generateCuttingTemplatePDFBlob(templateSettings());
+        setPreviewUrl(URL.createObjectURL(blob));
+    }, [templateSettings]);
 
-  const handleExportTemplate = useCallback(async () => {
-    const settings = settingsToCuttingTemplate(
-      pageWidth,
-      pageHeight,
-      pageUnit,
-      columns,
-      rows,
-      bleedEdge,
-      bleedEdgeWidth,
-      bleedEdgeUnit,
-      cardSpacingMm,
-      cardPositionX,
-      cardPositionY,
-      pageOrientation === 'portrait'
-    );
+    const handleClosePreview = useCallback(() => {
+        setPreviewUrl(null);
+        setViewMode("edit");
+    }, []);
 
-    // Add per-card offsets to settings
-    settings.perCardOffsets = perCardBackOffsets;
-    settings.includeCutGuides = includeCutGuides;
+    const titleId = `${ids}-title`;
+    const positionsId = `${ids}-positions`;
+    const count = selectedIndices.size;
+    const single = count === 1 && displayIndex !== null;
+    const anyMoved = Object.values(perCardBackOffsets).some((o) => o && (o.x !== 0 || o.y !== 0 || o.rotation !== 0));
 
-    await downloadCuttingTemplatePDF(settings);
-  }, [
-    pageWidth, pageHeight, pageUnit, pageOrientation, columns, rows,
-    bleedEdge, bleedEdgeWidth, bleedEdgeUnit,
-    cardSpacingMm, cardPositionX, cardPositionY,
-    perCardBackOffsets, includeCutGuides
-  ]);
-
-  const handlePreviewTemplate = useCallback(async () => {
-    // If already previewing, just cleanup and regenerate (refresh)
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
-
-    const settings = settingsToCuttingTemplate(
-      pageWidth,
-      pageHeight,
-      pageUnit,
-      columns,
-      rows,
-      bleedEdge,
-      bleedEdgeWidth,
-      bleedEdgeUnit,
-      cardSpacingMm,
-      cardPositionX,
-      cardPositionY,
-      pageOrientation === 'portrait'
-    );
-
-    // Add per-card offsets to settings
-    settings.perCardOffsets = perCardBackOffsets;
-    settings.includeCutGuides = includeCutGuides;
-
-    const blob = await generateCuttingTemplatePDFBlob(settings);
-    const url = URL.createObjectURL(blob);
-    setPreviewUrl(url);
-    setViewMode('preview');
-  }, [
-    pageWidth, pageHeight, pageUnit, pageOrientation, columns, rows,
-    bleedEdge, bleedEdgeWidth, bleedEdgeUnit,
-    cardSpacingMm, cardPositionX, cardPositionY,
-    perCardBackOffsets, includeCutGuides,
-    previewUrl
-  ]);
-
-  const handleClosePreview = useCallback(() => {
-    cleanupPreview();
-    setViewMode('edit');
-  }, [cleanupPreview]);
-
-  // Scale for display - make cards visible and clickable (roughly 180px wide for standard card)
-  const displayScale = 2.7;
-  const displaySlotWidth = slotWidthMm * displayScale;
-  const displaySlotHeight = slotHeightMm * displayScale;
-
-  return (
-    <Modal show={isOpen} onClose={handleClose} size="7xl" dismissible>
-      <ModalHeader>Adjust Card Back Placement</ModalHeader>
-      <ModalBody>
-        <div className="flex gap-6 max-h-[calc(100vh-200px)]">
-          {/* Left Panel: Grid OR Preview */}
-          <div className={`flex-1 flex justify-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 relative ${viewMode === 'edit' ? 'overflow-auto' : 'overflow-hidden'}`}>
-
-            {/* Ghost Grid - Always rendered to maintain size, hidden in preview */}
-            <div className={`relative ${viewMode === 'preview' ? 'invisible' : ''}`}>
-              {/* Grid */}
-              <div
-                className="grid gap-2"
-                style={{
-                  gridTemplateColumns: `repeat(${columns}, ${displaySlotWidth}px)`,
-                  gridTemplateRows: `repeat(${rows}, ${displaySlotHeight}px)`,
-                }}
-              >
-                {gridPositions.map(({ index, row, col }) => {
-                  const offset = perCardBackOffsets[index];
-                  const hasOffset = offset && (offset.x !== 0 || offset.y !== 0 || offset.rotation !== 0);
-                  const isSelected = selectedIndices.has(index);
-
-                  return (
-                    <button
-                      key={index}
-                      onClick={(e) => toggleSelection(index, e.ctrlKey || e.metaKey)}
-                      className={`
-                        relative border-2 rounded-lg transition-all flex items-center justify-center
-                        ${isSelected
-                          ? 'border-blue-500 bg-blue-100 dark:bg-blue-900 shadow-xl scale-105 ring-2 ring-blue-300'
-                          : hasOffset
-                            ? 'border-yellow-400 bg-yellow-50 dark:bg-yellow-900 hover:border-yellow-500 hover:shadow-lg'
-                            : 'border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-gray-400 hover:shadow-md'
-                        }
-                      `}
-                      style={{
-                        width: `${displaySlotWidth}px`,
-                        height: `${displaySlotHeight}px`,
-                      }}
-                      title={`Card ${index + 1} (Row ${row + 1}, Col ${col + 1})`}
-                    >
-                      {/* Position label */}
-                      <div className="flex flex-col items-center gap-1">
-                        <span className={`text-2xl font-semibold ${isSelected ? 'text-blue-700 dark:text-blue-300' : 'text-gray-600 dark:text-gray-400'}`}>
-                          {index + 1}
-                        </span>
-                        <span className="text-xs text-gray-500 dark:text-gray-400">
-                          R{row + 1} C{col + 1}
-                        </span>
-                      </div>
-                      {/* Offset indicator */}
-                      {hasOffset && (
-                        <div className="absolute top-2 right-2 flex gap-1">
-                          <div className="w-3 h-3 bg-yellow-500 rounded-full" />
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-6 text-center">
-                <p className="text-base font-medium text-gray-700 dark:text-gray-300">
-                  {rows} × {columns} grid
-                </p>
-                <p className="text-sm text-gray-600 dark:text-gray-400">
-                  Click a card to adjust. Ctrl+Click to multi-select.
-                </p>
-              </div>
-            </div>
-
-            {/* Preview Overlay */}
-            {viewMode === 'preview' && (
-              <div className="absolute inset-0 flex items-center justify-center bg-gray-50 dark:bg-gray-800 z-10">
-                {previewUrl ? (
-                  <iframe
-                    src={`${previewUrl}#navpanes=0&view=Fit`}
-                    className="w-full h-full rounded bg-white shadow-sm"
-                    title="Cutting Template Preview"
-                  />
-                ) : (
-                  <div className="text-center text-gray-500">
-                    <p>Generating preview...</p>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Right Panel: Controls (Always visible to maintain layout) */}
-          <div className="w-96 flex flex-col gap-4 flex-shrink-0">
-            {selectedIndices.size > 0 ? (
-              <div className="flex-1 space-y-4 overflow-y-auto">
-                <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded">
-                  <h3 className="font-semibold text-blue-900 dark:text-blue-100">
-                    {selectedIndices.size === 1 ? `Card ${Array.from(selectedIndices)[0] + 1}` : `${selectedIndices.size} Cards Selected`}
-                  </h3>
-                  <p className="text-sm text-blue-700 dark:text-blue-300">
-                    {selectedIndices.size === 1 && displayIndex !== null
-                      ? `Row ${Math.floor(displayIndex! / columns) + 1}, Col ${(displayIndex! % columns) + 1}`
-                      : "Adjusting all selected cards"
-                    }
-                  </p>
-                </div>
-
-                <StyledSlider
-                  label="X Offset (mm)"
-                  value={selectedOffset?.x || 0}
-                  onChange={(val) => handleOffsetChange('x', val)}
-                  min={-10}
-                  max={10}
-                  step={0.1}
-                  inputStep={0.001}
-                  allowOutOfRange={true}
-                  hint="Positive (+) moves image Right"
-                  defaultValue={0}
-                  disabled={viewMode === 'preview'}
-                />
-
-                <StyledSlider
-                  label="Y Offset (mm)"
-                  value={selectedOffset?.y || 0}
-                  onChange={(val) => handleOffsetChange('y', val)}
-                  min={-10}
-                  max={10}
-                  step={0.1}
-                  inputStep={0.001}
-                  allowOutOfRange={true}
-                  hint="Positive (+) moves image Down"
-                  defaultValue={0}
-                  disabled={viewMode === 'preview'}
-                />
-
-                <StyledSlider
-                  label="Rotation (degrees)"
-                  value={selectedOffset?.rotation || 0}
-                  onChange={(val) => handleOffsetChange('rotation', val)}
-                  min={-360}
-                  max={360}
-                  step={0.1}
-                  hint="Positive (+) rotates Clockwise"
-                  defaultValue={0}
-                  disabled={viewMode === 'preview'}
-                />
-
-                <Button
-                  color="light"
-                  onClick={handleResetCurrent}
-                  className="w-full"
-                  disabled={viewMode === 'preview'}
+    return (
+        <Dialog open={isOpen} onClose={handleClose} labelledBy={titleId} fullOnPhone widthClass="max-w-[1000px]">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 py-2 pr-2 pl-5 max-sm:pl-4 dark:border-gray-600">
+                <h2 id={titleId} className="text-lg font-semibold text-gray-900 dark:text-white">{S.title}</h2>
+                <button
+                    type="button"
+                    aria-label={S.close}
+                    onClick={handleClose}
+                    className={`inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-600 dark:hover:text-white ${focusRing}`}
                 >
-                  Reset Selected Cards
-                </Button>
-              </div>
-            ) : (
-              <div className="flex-1 flex items-center justify-center text-gray-500 dark:text-gray-400">
-                <div className="text-center">
-                  <svg className="w-16 h-16 mx-auto mb-4 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122" />
-                  </svg>
-                  <p className="text-sm">
-                    Click on a card to adjust its position
-                  </p>
-                  <p className="text-xs mt-1 text-gray-400">
-                    Use Ctrl+Click to select multiple
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
-              <Button
-                color="gray"
-                onClick={handleResetAll}
-                className="w-full bg-gray-500 dark:bg-gray-600 text-white hover:bg-gray-600 dark:hover:bg-gray-500 border-0"
-                disabled={viewMode === 'preview'}
-              >
-                Reset All Offsets
-              </Button>
+                    <X className="size-5" aria-hidden="true" />
+                </button>
             </div>
-          </div>
-        </div>
-      </ModalBody>
-      <ModalFooter>
-        <div className="flex justify-between items-center w-full">
-          <div className="flex items-center gap-4">
-            {viewMode === 'edit' ? (
-              <>
-                <Button color="light" onClick={handlePreviewTemplate}>
-                  <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                  </svg>
-                  Preview
-                </Button>
-                <Button color="gray" onClick={handleExportTemplate}>
-                  <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                  </svg>
-                  Export Test Template (PDF)
-                </Button>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="includeCutGuides"
-                    checked={includeCutGuides}
-                    onChange={(e) => setIncludeCutGuides(e.target.checked)}
-                  />
-                  <Label htmlFor="includeCutGuides" className="cursor-pointer select-none text-sm">
-                    Include cut guides
-                  </Label>
-                </div>
-              </>
-            ) : (
-              <Button color="light" onClick={handleClosePreview}>
-                <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-                </svg>
-                Back to Edit
-              </Button>
-            )}
-          </div>
-          <Button onClick={handleClose}>Done</Button>
-        </div>
-      </ModalFooter>
-    </Modal>
-  );
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {viewMode === "preview" ? (
+                    <div className="flex h-full min-h-[60vh] p-4">
+                        {previewUrl ? (
+                            <iframe src={`${previewUrl}#navpanes=0&view=Fit`} className="min-h-[60vh] w-full flex-1 rounded bg-white" title={S.previewTitle} />
+                        ) : (
+                            <p className={`m-auto ${hintClass}`} role="status">{S.making}</p>
+                        )}
+                    </div>
+                ) : (
+                    <div className="grid gap-6 p-5 max-sm:gap-5 max-sm:p-4 md:grid-cols-[minmax(0,1fr)_19rem]">
+                        <section aria-labelledby={positionsId} className="min-w-0">
+                            <h3 id={positionsId} className={labelClass}>{S.positions}</h3>
+                            <p className={`mt-0.5 ${hintClass}`}>
+                                {S.lead} <span className="pointer-coarse:hidden">{S.multiHint}</span>
+                            </p>
+                            <div
+                                ref={gridRef}
+                                className="mx-auto mt-3 grid max-w-(--grid-max) gap-2 max-sm:max-w-(--grid-max-phone)"
+                                style={{
+                                    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                                    // Smaller on mobile, so that the values below are in view
+                                    ["--grid-max" as string]: `${columns * 150 + (columns - 1) * 8}px`,
+                                    ["--grid-max-phone" as string]: `${columns * 88 + (columns - 1) * 8}px`,
+                                }}
+                            >
+                                {gridPositions.map(({ index, row, col }) => {
+                                    const offset = perCardBackOffsets[index];
+                                    const moved = !!offset && (offset.x !== 0 || offset.y !== 0 || offset.rotation !== 0);
+                                    const isSelected = selectedIndices.has(index);
+                                    return (
+                                        <button
+                                            key={index}
+                                            type="button"
+                                            data-position={index}
+                                            aria-pressed={isSelected}
+                                            aria-label={S.positionLabel(index + 1, row + 1, col + 1, moved)}
+                                            onClick={(e) => toggleSelection(index, e.ctrlKey || e.metaKey)}
+                                            className={`relative flex min-h-11 flex-col items-center justify-center rounded-lg border-2 transition-colors ${focusRing} ${isSelected
+                                                ? "border-blue-600 bg-blue-50 text-blue-800 ring-2 ring-blue-600/40 dark:border-blue-400 dark:bg-blue-500/20 dark:text-white"
+                                                : moved
+                                                    ? "border-amber-500 bg-amber-50 text-gray-800 hover:border-amber-600 dark:border-amber-400 dark:bg-amber-400/10 dark:text-gray-100"
+                                                    : "border-gray-300 bg-white text-gray-700 hover:border-gray-400 dark:border-gray-500 dark:bg-gray-800 dark:text-gray-200 dark:hover:border-gray-400"
+                                            }`}
+                                            style={{ aspectRatio: `${slotWidthMm} / ${slotHeightMm}` }}
+                                        >
+                                            <span aria-hidden="true" className="text-2xl font-semibold tabular-nums">{index + 1}</span>
+                                            {moved && (
+                                                <span aria-hidden="true" className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                                    <span className="size-2 rounded-full bg-amber-500" />
+                                                    {S.moved}
+                                                </span>
+                                            )}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </section>
+
+                        <section ref={controlsRef} aria-live="polite" className="flex min-w-0 flex-col gap-4 md:border-l md:border-gray-200 md:pl-6 md:dark:border-gray-600">
+                            {count > 0 ? (
+                                <>
+                                    <div>
+                                        <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                                            {single ? S.position(displayIndex + 1) : S.several(count)}
+                                        </h3>
+                                        <p className={hintClass}>
+                                            {single ? S.place(Math.floor(displayIndex / columns) + 1, (displayIndex % columns) + 1) : S.severalNote}
+                                        </p>
+                                    </div>
+                                    <OffsetControl label={S.across} value={selectedOffset.x} onChange={(v) => handleOffsetChange("x", v)} sliderMin={-10} sliderMax={10} fieldLimit={50} />
+                                    <OffsetControl label={S.down} value={selectedOffset.y} onChange={(v) => handleOffsetChange("y", v)} sliderMin={-10} sliderMax={10} fieldLimit={50} />
+                                    <OffsetControl label={S.turn} value={selectedOffset.rotation} onChange={(v) => handleOffsetChange("rotation", v)} sliderMin={-360} sliderMax={360} fieldLimit={360} />
+                                    <p className={hintClass}>{S.direction}</p>
+                                    <button type="button" className={`${ghostButton()} -ml-3 self-start`} onClick={handleResetCurrent}>
+                                        <Undo2 className="size-3.5" aria-hidden="true" />
+                                        {S.resetSelected}
+                                    </button>
+                                </>
+                            ) : (
+                                <p className={`${hintClass} md:mt-7`}>{S.pickHint}</p>
+                            )}
+                        </section>
+                    </div>
+                )}
+            </div>
+
+            <div className="grid shrink-0 grid-cols-2 items-center gap-2 border-t border-gray-200 px-5 py-3 max-sm:px-4 sm:flex sm:flex-wrap dark:border-gray-600">
+                {viewMode === "edit" ? (
+                    <>
+                        <button type="button" className={neutralButton("sm")} onClick={() => { void handlePreviewTemplate(); }}>
+                            <Eye className="size-3.5" aria-hidden="true" />
+                            {S.preview}
+                        </button>
+                        <button type="button" className={neutralButton("sm")} onClick={() => { void handleExportTemplate(); }}>
+                            <Download className="size-3.5" aria-hidden="true" />
+                            {S.download}
+                        </button>
+                        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] text-gray-900 select-none sm:min-h-0 dark:text-white">
+                            <input
+                                type="checkbox"
+                                checked={includeCutGuides}
+                                onChange={(e) => setIncludeCutGuides(e.target.checked)}
+                                className="size-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-500 dark:bg-gray-700"
+                            />
+                            {S.cutGuides}
+                        </label>
+                    </>
+                ) : (
+                    <button type="button" className={`${neutralButton("sm")} col-span-2`} onClick={handleClosePreview}>{S.backToPositions}</button>
+                )}
+                {viewMode === "edit" && (
+                    <button type="button" className={`${ghostButton()} justify-self-end sm:ml-auto`} onClick={handleResetAll} disabled={!anyMoved}>
+                        {S.resetAll}
+                    </button>
+                )}
+                <button type="button" className={`${primaryButton("sm")} col-span-2 sm:min-w-24 ${viewMode === "preview" ? "sm:ml-auto" : ""}`} onClick={handleClose}>{S.done}</button>
+            </div>
+        </Dialog>
+    );
 }

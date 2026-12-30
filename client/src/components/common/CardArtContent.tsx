@@ -4,25 +4,20 @@ import { ChevronDown, ChevronRight, Star, RefreshCw } from "lucide-react";
 import { CardGrid } from "./CardGrid";
 import { CardArtFilterBar } from "./CardArtFilterBar/CardArtFilterBar";
 import { CardImageSvg } from "./CardImageSvg";
+import { CataloguePicture } from "./CataloguePicture";
+import { tellApart, type TileWords } from "./tellApart";
 
-import { useScryfallSearch } from "@/hooks/useScryfallSearch";
-import { useScryfallPrints } from "@/hooks/useScryfallPrints";
+import { useCatalogueSearch } from "@/hooks/useCatalogueSearch";
+import { useCataloguePrintings, type AskedCard } from "@/hooks/useCataloguePrintings";
+import { useCatalogueSets } from "@/hooks/useCatalogueSets";
 import { useMpcSearch } from "@/hooks/useMpcSearch";
-import { usePokemonSearch, usePokemonPrints } from "@/hooks/usePokemonSearch";
 import { useSettingsStore } from "@/store";
-import {
-  filterPrintsByFace,
-  getFaceNamesFromPrints,
-} from "@/helpers/dfcHelpers";
 
 import {
   type MpcAutofillCard,
   getMpcAutofillImageUrl,
   extractMpcIdentifierFromImageId,
 } from "@/helpers/mpcAutofillApi";
-import { fetchScryfallSets } from "@/helpers/scryfallApi";
-import { fetchPokemonSets } from "@/helpers/tcgdexApi";
-import type { ScryfallCard, PrintInfo } from "../../../../shared/types";
 import { useUserPreferencesStore } from "@/store";
 import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import {
@@ -31,26 +26,33 @@ import {
 } from "@/helpers/uploadLibrary";
 import { ImageSource } from '@/types';
 import { UploadLibraryGrid } from '../Upload/UploadLibraryGrid';
+import { cardAspectRatioCss, useCardSize } from "@/hooks/useCardSize";
+import { BUILT_IN_BLEED_MM } from "@/helpers/cardSize";
+import { gameModule } from "@/games/registry";
+import { projectGameOf } from "@/games/legacy";
+import { CATALOGUE_TAB, SECOND_TAB, type ArtTab } from "@/games/artTabs";
+import { failureMessage } from "@/games/shared/failures";
+import { pictureOf } from "@/games/shared/transfer";
+import { byDeclaredOrder, matchesChosen, ownValuesOf } from "@/helpers/sortAndFilterUtils";
+import type { GameId, GameModule, Printing, SetInfo } from "@/games/types";
+import { tileFocusClass } from "@/hooks/useRovingTiles";
+import { chooseStrings } from "../ArtworkModal/strings";
+import type { UserPreferences } from "@/db";
 /**
- * Hook to maintain a stable sort key that only updates on specific triggers:
- * 1. Navigation (query changes)
- * 2. Activation (source becomes active)
- * 3. Initial Load (data reference changes and we don't have a key yet)
- *
- * It DOES NOT update when selectedId changes while active and query is stable.
+ * The id of the picture listed first: the one selected when the source became active, the query changed
+ * or the first data arrived. A later selection does not change it, so tiles do not move under the pointer.
  */
 function useStableSortKey<T>(
   isActive: boolean,
   query: string,
   selectedId: string | undefined,
-  dataSignature: T // Reference to data (e.g. prints array) to detect refreshes
+  dataSignature: T // compared by reference, to detect new data
 ) {
-  const sortKeyRef = useRef<string | undefined>(undefined);
+  const sortKeyRef = useRef<string | undefined>(isActive ? selectedId : undefined);
   const lastQueryRef = useRef(query);
   const lastActiveRef = useRef(isActive);
   const lastDataRef = useRef(dataSignature);
 
-  // 1. Navigation: Query changed
   if (query !== lastQueryRef.current) {
     lastQueryRef.current = query;
     if (isActive) {
@@ -58,23 +60,18 @@ function useStableSortKey<T>(
     }
   }
 
-  // 2. Activation: Became active
   if (isActive && !lastActiveRef.current) {
     sortKeyRef.current = selectedId;
   }
   lastActiveRef.current = isActive;
 
-  // 3. Data Refresh / Initial Load
-  // If data reference changed, and we don't have a sort key (or it invalid), OR we just loaded
   if (dataSignature !== lastDataRef.current) {
     lastDataRef.current = dataSignature;
-    // If we are active and sort key is not set, set it now (likely initial load)
     if (isActive && sortKeyRef.current === undefined && selectedId) {
       sortKeyRef.current = selectedId;
     }
   }
 
-  // Clear key if inactive to ensure fresh start next time
   if (!isActive) {
     sortKeyRef.current = undefined;
   }
@@ -82,69 +79,95 @@ function useStableSortKey<T>(
   return sortKeyRef.current;
 }
 
-type ArtSource = "scryfall" | "mpc" | "upload-library";
+type ArtSource = ArtTab | "upload-library";
 
 export interface CardArtContentProps {
-  /** Art source to search */
   artSource: ArtSource;
-  /** Search query */
   query: string;
-  /** Card size/zoom multiplier */
+  /** Tile zoom multiplier */
   cardSize?: number;
-  /** Callback when a card is selected */
   onSelectCard: (
     cardName: string,
     imageUrl?: string,
-    specificPrint?: { set: string; number: string }
+    specificPrint?: { set: string; number: string; ref?: string }
   ) => void;
+  /** When given, called instead of onSelectCard for the catalogue's tiles, with the face that was shown */
+  onSelectPrinting?: (print: Printing, face: 0 | 1) => void;
   onSwitchSource?: () => void;
   onUploadLibraryItemSelect?: (upload: UploadLibraryItem) => void;
 
-  /** Mode: 'search' for card search, 'prints' for all prints of one card */
+  /** 'prints' lists the pictures of one card, whose name is the query */
   mode?: "search" | "prints";
 
-  // Scryfall-specific props
-  /** Single selected art ID (URL for Scryfall, proxied URL for MPC) */
+  /** The picture's address in the catalogue's tab, the proxied one in the second source's */
   selectedArtId?: string;
-  /** Processed display URL for the selected card (Scryfall) */
+  /** Processed picture of the selected card (catalogue only) */
   processedDisplayUrl?: string | null;
-  /** Selected face for DFC filtering (prints mode only) */
+  /** The face being edited: uploads list the pictures that fit it */
   selectedFace?: "front" | "back";
-  /** Whether to auto-search on query change (MPC) */
+  /** Which face of a two-faced card's printings is listed (prints mode only) */
+  face?: 0 | 1;
+  /** Tells apart cards that share a name (prints mode only) */
+  card?: AskedCard;
+  /** Search on every query change (second source only) */
   autoSearch?: boolean;
-  /** Whether MPC filter bar is collapsed */
   filtersCollapsed?: boolean;
-  /** Callback when filter count changes */
   onFilterCountChange?: (count: number) => void;
-  /** Callback for MPC card selection with full card data */
+  /** When given, called instead of onSelectCard for the second source's tiles */
   onSelectMpcCard?: (card: MpcAutofillCard) => void;
 
-  /** Container class styling override */
   containerClassStyle?: string;
-  /** Whether this source is currently active/visible (for sort-on-toggle) */
+  /** The tab is visible; the selected picture is moved to the front when it becomes so */
   isActive?: boolean;
-  /** Card type_line for auto-detecting token cards in MPC search */
+  /** Used to detect tokens in the second source's search */
   cardTypeLine?: string;
-  /** Initial prints to prevent re-fetching if already available */
-  initialPrints?: PrintInfo[];
+  /** Defaults to the project's game */
+  game?: GameId;
 }
 
 const EMPTY_ARRAY: string[] = [];
+const NO_PREFERENCES: NonNullable<NonNullable<UserPreferences["tcgPreferences"]>[string]> = {};
+const NO_PRINTS: Printing[] = [];
+const NO_SETS: ReadonlySet<string> = new Set();
+
+interface PrintEntry {
+  print: Printing;
+  face: 0 | 1;
+  url: string;
+}
+
+/** Accessible name of a tile: face, set and number, and what tells it from the card's other printings. */
+function printingLabel(print: Printing, face: 0 | 1, setsById: ReadonlyMap<string, SetInfo>, words?: TileWords): string {
+  const set = setsById.get(print.set)?.name ?? print.setName ?? print.set.toUpperCase();
+  return [print.faces?.[face]?.name ?? print.name, [set, print.number].filter(Boolean).join(" "), words?.version, words?.id].filter(Boolean).join(", ");
+}
+
+function PrintingCaption({ words }: { words: TileWords }) {
+  return (
+    <div aria-hidden="true" className="mt-1.5 px-1 text-center text-xs text-balance text-gray-500 dark:text-gray-400" data-testid="tile-caption">
+      <div>{words.place}</div>
+      {words.version && <div className="text-gray-700 dark:text-gray-200">{words.version}</div>}
+    </div>
+  );
+}
 
 /**
- * Unified card art content component for both Scryfall and MPC sources.
- * Handles search logic internally via hooks and provides identical layout structure.
+ * The contents of one tab of the art window: a game's catalogue, its second source or the user's uploads.
+ * Searches, filters, sorts and names come from the game's module.
  */
 export function CardArtContent({
   artSource,
   query,
   cardSize = 1.0,
   onSelectCard,
+  onSelectPrinting,
   onSwitchSource,
   mode = "search",
   selectedArtId,
   processedDisplayUrl,
   selectedFace,
+  face = 0,
+  card,
   autoSearch = true,
   filtersCollapsed = false,
   onFilterCountChange,
@@ -153,12 +176,11 @@ export function CardArtContent({
   containerClassStyle,
   isActive,
   cardTypeLine,
-  initialPrints,
+  game,
 }: CardArtContentProps) {
   const stripQuery = useCallback((url?: string) => url?.split("?")[0], []);
   const [uploadLibraryItems, setUploadLibraryItems] = useState<UploadLibraryItem[]>([]);
 
-  // Fetch items when source is upload-library
   useEffect(() => {
     if (artSource === ImageSource.UploadLibrary) {
       getUploadLibraryItems().then(setUploadLibraryItems);
@@ -178,444 +200,299 @@ export function CardArtContent({
     }
   }, [onUploadLibraryItemSelect, onSelectCard]);
 
-  // Get favorites from user preferences store
-  const favoriteScryfallSets = useUserPreferencesStore(
-    (s) => s.preferences?.favoriteScryfallSets || EMPTY_ARRAY
-  );
-  const toggleFavoriteScryfallSet = useUserPreferencesStore(
-    (s) => s.toggleFavoriteScryfallSet
-  );
+  const projectGame = useSettingsStore((s) => projectGameOf(s));
+  const gameId = game ?? projectGame;
+  const module = gameModule(gameId);
+  const catalogueSource = module.sources[0];
+  const namesAreShared = module.catalogue?.sharedNames === "ask";
+  const secondSource = module.sources.length > 1 ? module.sources[1] : undefined;
+  const isCatalogue = artSource === CATALOGUE_TAB;
+  const isSecond = artSource === SECOND_TAB;
 
-  // Scryfall Search Mode State (cards = deduplicated, prints = all prints)
-  const userScryfallSearchMode = useUserPreferencesStore(
-    (state) => state.preferences?.favoriteScryfallSearchMode
+  const tcgPrefs = useUserPreferencesStore((s) => s.preferences?.tcgPreferences?.[gameId]) ?? NO_PREFERENCES;
+  const favoriteSets = tcgPrefs.favoriteSets || EMPTY_ARRAY;
+  const toggleFavoriteSet = useUserPreferencesStore((s) => s.toggleFavoriteTcgSet);
+
+  // Choices sent with the search; the other facets narrow the results already loaded
+  const searchFacets = useMemo(
+    () => (catalogueSource?.filters ?? []).filter((facet) => facet.control === "choice" && facet.scope === "search"),
+    [catalogueSource]
   );
-  const [scryfallSearchMode, setScryfallSearchMode] = useState<
-    "cards" | "prints"
-  >("prints");
-  const searchModeInitializedRef = useRef(false);
+  const [choices, setChoices] = useState<Record<string, string>>({});
+  const rememberedChoice = tcgPrefs.favoriteSearchMode;
+  const choiceInitializedRef = useRef(false);
   useEffect(() => {
+    const facet = searchFacets.find((f) => f.remembered);
     if (
-      !searchModeInitializedRef.current &&
-      userScryfallSearchMode !== undefined &&
-      userScryfallSearchMode !== null
+      !choiceInitializedRef.current &&
+      facet &&
+      rememberedChoice !== undefined &&
+      rememberedChoice !== null
     ) {
-      setScryfallSearchMode(userScryfallSearchMode);
-      searchModeInitializedRef.current = true;
+      setChoices((prev) => ({ ...prev, [facet.id]: rememberedChoice }));
+      choiceInitializedRef.current = true;
     }
-  }, [userScryfallSearchMode]);
+  }, [rememberedChoice, searchFacets]);
+  const searchChoices = useMemo(
+    () => Object.fromEntries(searchFacets.map((facet) => [facet.id, choices[facet.id] ?? facet.initial ?? ""])),
+    [searchFacets, choices]
+  );
 
-  // Scryfall Set Filtering
-  const [scryfallSetFilters, setScryfallSetFilters] = useState<Set<string>>(
+  // Both by facet id
+  const [switches, setSwitches] = useState<Record<string, boolean>>({});
+
+  const [pickedValues, setPickedValues] = useState<Record<string, readonly string[]>>({});
+  const valueFacets = useMemo(() => (catalogueSource?.filters ?? []).filter((facet) => facet.control === "chips"), [catalogueSource]);
+  const chosenValues = useMemo(
+    () => valueFacets.map((filter) => ({ filter, chosen: pickedValues[filter.id] ?? [] })).filter(({ chosen }) => chosen.length > 0),
+    [valueFacets, pickedValues]
+  );
+  const chosenValueCount = chosenValues.reduce((count, { chosen }) => count + chosen.length, 0);
+
+  const [setFilters, setSetFilters] = useState<Set<string>>(
     new Set()
   );
 
-  // Initialize filters with favorites on mount
-  const hasInitializedScryfallFilters = useRef(false);
+  // Preferences load after mount: favourites are applied once, when they arrive
+  const hasInitializedSetFilters = useRef(false);
   useEffect(() => {
     if (
-      !hasInitializedScryfallFilters.current &&
-      favoriteScryfallSets.length > 0
+      !hasInitializedSetFilters.current &&
+      favoriteSets.length > 0
     ) {
-      setScryfallSetFilters(new Set(favoriteScryfallSets));
-      hasInitializedScryfallFilters.current = true;
+      setSetFilters(new Set(favoriteSets));
+      hasInitializedSetFilters.current = true;
     }
-  }, [favoriteScryfallSets]);
-  const activeTcg = useSettingsStore((s) => s.activeTcg ?? 'mtg');
-  const isPokemon = activeTcg === 'pokemon' && artSource === 'scryfall';
+  }, [favoriteSets]);
 
-  const favoritePokemonSets = useUserPreferencesStore(
-    (s) => s.preferences?.favoritePokemonSets || EMPTY_ARRAY
-  );
-  const [pokemonSetFilters, setPokemonSetFilters] = useState<Set<string>>(new Set());
-  const hasInitializedPokemonFilters = useRef(false);
-  useEffect(() => {
-    if (!hasInitializedPokemonFilters.current && favoritePokemonSets.length > 0) {
-      setPokemonSetFilters(new Set(favoritePokemonSets));
-      hasInitializedPokemonFilters.current = true;
-    }
-  }, [favoritePokemonSets]);
-
-  const favoritePokemonSort = useUserPreferencesStore(
-    (s) => s.preferences?.favoritePokemonSort
-  );
-  const [pokemonSortBy, setPokemonSortBy] = useState<"name">("name");
-  const pokemonSortInitRef = useRef(false);
-  useEffect(() => {
-    if (!pokemonSortInitRef.current && favoritePokemonSort) {
-      setPokemonSortBy(favoritePokemonSort as "name");
-      pokemonSortInitRef.current = true;
-    }
-  }, [favoritePokemonSort]);
-
-  const [pokemonSortDir, setPokemonSortDir] = useState<"asc" | "desc">("asc");
-  const [pokemonGroupBySet, setPokemonGroupBySet] = useState(false);
-  const favoritePokemonGroupBySet = useUserPreferencesStore(
-    (s) => s.preferences?.favoritePokemonGroupBySet
-  );
-  const pokemonGroupBySetInitRef = useRef(false);
-  useEffect(() => {
-    if (!pokemonGroupBySetInitRef.current && favoritePokemonGroupBySet !== undefined) {
-      setPokemonGroupBySet(favoritePokemonGroupBySet);
-      pokemonGroupBySetInitRef.current = true;
-    }
-  }, [favoritePokemonGroupBySet]);
-
-  const [pokemonCollapsedSets, setPokemonCollapsedSets] = useState<Set<string>>(new Set());
-  const [allPokemonSetsCollapsed, setAllPokemonSetsCollapsed] = useState(false);
-
-  const [pokemonExactMatch, setPokemonExactMatch] = useState(false);
-
-  const scryfallSearchData = useScryfallSearch(query, {
-    autoSearch: !isPokemon && artSource === "scryfall" && mode === "search" && !!query.trim(),
-    unique: scryfallSearchMode,
+  const searchData = useCatalogueSearch(gameId, query, {
+    autoSearch: isCatalogue && mode === "search" && !!query.trim(),
+    choices: searchChoices,
   });
-  const scryfallPrintsData = useScryfallPrints({
-    name: query,
-    enabled: !isPokemon && artSource === "scryfall" && mode === "prints" && !initialPrints,
-    initialPrints: isPokemon ? undefined : initialPrints,
-  });
-
-  const pokemonSearchData = usePokemonSearch(query, {
-    autoSearch: isPokemon && mode === "search" && !!query.trim(),
-  });
-  const pokemonPrintsData = usePokemonPrints(query, isPokemon && mode === "prints");
-
-  // Unified data: swap Scryfall for Pokemon when in Pokemon mode
-  const activeSearchData = isPokemon ? pokemonSearchData : scryfallSearchData;
-  const activePrintsData = isPokemon
-    ? { prints: pokemonPrintsData.prints as PrintInfo[], isLoading: pokemonPrintsData.isLoading, hasSearched: pokemonPrintsData.prints.length > 0 }
-    : scryfallPrintsData;
-
+  const printsData = useCataloguePrintings(gameId, query, isCatalogue && mode === "prints", card);
+  // A choice between cards that share a name is shown whole: favourite sets must not hide the right one
+  const isChoice = mode === "prints" && !!printsData.choice;
+  const setsInUse = isChoice ? NO_SETS : setFilters;
+  const barSource = useMemo(
+    () => (isChoice && catalogueSource ? { ...catalogueSource, filters: catalogueSource.filters.filter((facet) => facet.control !== "set-list") } : catalogueSource),
+    [isChoice, catalogueSource]
+  );
 
   const selectedMpcId = useMemo(() => {
     if (!selectedArtId) return undefined;
     return extractMpcIdentifierFromImageId(selectedArtId) ?? undefined;
   }, [selectedArtId]);
-  // MPC Search Hooks - sorting is done in CardArtContent using mpcSortKey for consistency
-  const mpcData = useMpcSearch(artSource === "mpc" ? query : "", {
+  const mpcData = useMpcSearch(isSecond && secondSource ? query : "", {
     autoSearch,
-    // Pass card type_line for auto-detection of token cards
     cardData: cardTypeLine ? { type_line: cardTypeLine } : undefined,
+    sourceName: secondSource?.name,
+    // In prints mode, never show another card's pictures while loading
+    keepPrevious: mode === "search",
   });
 
-  // For DFC filtering in prints mode, extract face names and filter
-  const uniqueFaces = useMemo(
-    () => getFaceNamesFromPrints(activePrintsData.prints),
-    [activePrintsData.prints]
-  );
-
-  // Sort faces to prioritize the one matching the query (case-insensitive)
-  // This ensures that if we search for "Treasure", "Treasure" becomes faceNames[0] (Front)
-  // even if "Dinosaur" (from Dinosaur // Treasure) appears first in the list.
-  const faceNames = useMemo(() => {
-    if (uniqueFaces.length <= 1) return uniqueFaces;
-
-    // In prints mode (browsing all versions of a card), maintain distinct Front/Back identity
-    // based on the canonical API order (Front=0, Back=1).
-    // Sorting by query match would swap them if the user searches for the back face name,
-    // causing the "Back" tab to filter for the Front face name.
-    if (mode === "prints") {
-      return uniqueFaces;
+  const printEntries = useMemo(() => {
+    const entries: PrintEntry[] = [];
+    for (const print of printsData.prints) {
+      if (face === 1 && (print.faces?.length ?? 0) < 2) continue;
+      const url = pictureOf(module, print, "full", face);
+      if (url) entries.push({ print, face, url });
     }
+    return entries;
+  }, [printsData.prints, face, module]);
 
-    const sorted = [...uniqueFaces].sort((a, b) => {
-      const aMatches = a.toLowerCase() === query.toLowerCase();
-      const bMatches = b.toLowerCase() === query.toLowerCase();
-      if (aMatches && !bMatches) return -1;
-      if (!aMatches && bMatches) return 1;
-      return 0;
-    });
+  // From the unfiltered list, so captions do not change with the filters
+  const tileWords = useMemo(() => tellApart(mode === "prints" ? printsData.prints : searchData.prints), [mode, printsData.prints, searchData.prints]);
 
-    return sorted;
-  }, [uniqueFaces, query, mode]);
-
-  // Use shared stable sort logic for both sources
-
-  // Filter prints by face (Base data for sorting)
-  const basePrints = useMemo(
-    () =>
-      filterPrintsByFace(
-        activePrintsData.prints,
-        selectedFace || "front",
-        faceNames[0],
-        faceNames[1]
-      ),
-    [activePrintsData.prints, selectedFace, faceNames]
-  );
-
-  // Scryfall Sort Key
-  const scryfallSortKey = useStableSortKey(
-    !!isActive && artSource === "scryfall",
-    query,
+  // The face is part of the key: each face is a list of its own, with its own picture first
+  const catalogueSortKey = useStableSortKey(
+    !!isActive && isCatalogue,
+    `${face}|${query}`,
     selectedArtId,
-    basePrints
+    printEntries
   );
 
-  // MPC Sort Key
   const mpcSortKey = useStableSortKey(
-    !!isActive && artSource === "mpc",
+    !!isActive && isSecond,
     query,
     selectedMpcId,
     mpcData.filteredCards
   );
 
-  // Track highlight IDs - we want these to always reflect current selection for the ring
-  // But we might need to be careful about strict URL matching (handled by stripQuery below)
+  // Unlike the sort keys, the selection ring follows the current selection
   const highlightSelectedArtId = selectedArtId;
   const highlightSelectedMpcId = selectedMpcId;
 
-  // Reset filters when query changes (optional, but usually good ux for new search)
-  // Actually, persistence might be desired? User wants favorites to be persistent.
-  // But active filters usually reset on new search?
-  // "Graying out" logic implies filters stay but become disabled/grayed if not applicable?
-  // Let's keep filters active but they will be grayed out if they don't match current results.
-  // However, if I filter by "Set X" and search for "Card not in Set X", I see nothing.
-  // This is standard behavior.
-  // Scryfall Set Data (for Headers)
-  const [allScryfallSets, setAllScryfallSets] = useState<
-    Map<string, { name: string; icon_svg_uri: string; released_at: string }>
-  >(new Map());
+  const { sets: catalogueSets, byId: setsById, isLoading: setsLoading } = useCatalogueSets(gameId, isCatalogue);
 
-  const [pokemonSetNames, setPokemonSetNames] = useState<Map<string, string>>(new Map());
-
-  useEffect(() => {
-    if (artSource === "scryfall" && !isPokemon) {
-      fetchScryfallSets().then((sets) => {
-        const map = new Map();
-        sets.forEach((s) =>
-          map.set(s.code, {
-            name: s.name,
-            icon_svg_uri: s.icon_svg_uri,
-            released_at: s.released_at,
-          })
-        );
-        setAllScryfallSets(map);
-      });
-    }
-    if (isPokemon && pokemonSetNames.size === 0) {
-      fetchPokemonSets().then((sets) => {
-        const map = new Map<string, string>();
-        sets.forEach((s) => map.set(s.id, s.name));
-        setPokemonSetNames(map);
-      });
-    }
-  }, [artSource, isPokemon, pokemonSetNames.size]);
-
-  // Available Sets Logic
-  // If browsing (empty query), allow selecting from ALL sets
-  // Otherwise show sets from current results
-  const availableScryfallSets = useMemo(() => {
-    if (!query.trim() && artSource === "scryfall" && mode === "search") {
-      return new Set(allScryfallSets.keys());
+  // Every set while the query is empty, otherwise those in the results
+  const availableSets = useMemo(() => {
+    if (!query.trim() && isCatalogue && mode === "search") {
+      return new Set(setsById.keys());
     }
 
-    // ... existing extraction logic logic
     const sets = new Set<string>();
-    // Use filtered or raw? Use raw to allow filtering down
-    const sourceList =
-      mode === "prints"
-        ? activePrintsData.prints || []
-        : activeSearchData.cards;
-    sourceList.forEach((card) => {
-      if (card.set) sets.add(card.set);
+    const sourceList = mode === "prints" ? printsData.prints : searchData.prints;
+    sourceList.forEach((print) => {
+      if (print.set) sets.add(print.set);
     });
     return sets;
   }, [
     query,
-    artSource,
+    isCatalogue,
     mode,
-    allScryfallSets,
-    activeSearchData.cards,
-    activePrintsData.prints,
+    setsById,
+    searchData.prints,
+    printsData.prints,
   ]);
 
-  // Scryfall Sort State
-  // Scryfall Sort State
-  const userScryfallSort = useUserPreferencesStore(
-    (state) => state.preferences?.favoriteScryfallSort
-  );
-  const [scryfallSortBy, setScryfallSortBy] = useState<"name" | "released" | "rarity" | "set">(
-    "released"
-  );
+  // Includes chosen values that the results do not have, so they can be cleared
+  const facetValues = useMemo(() => {
+    const prints = mode === "prints" ? printsData.prints : searchData.prints;
+    return Object.fromEntries(valueFacets.map((facet) => [
+      facet.id,
+      [...new Set([...prints.flatMap((print) => ownValuesOf(print, facet)), ...(pickedValues[facet.id] ?? [])])].sort(byDeclaredOrder(facet)),
+    ]));
+  }, [mode, printsData.prints, searchData.prints, valueFacets, pickedValues]);
 
-  // Initialize sort from preferences when available (Scryfall only)
+  const sorts = catalogueSource?.sorts ?? [];
+  const rememberedSort = tcgPrefs.favoriteSort;
+  const [sortBy, setSortBy] = useState<string>(sorts[0]?.id ?? "name");
+
   useEffect(() => {
-    if (!isPokemon && userScryfallSort) {
-      setScryfallSortBy(userScryfallSort);
+    if (rememberedSort && sorts.some((sort) => sort.id === rememberedSort)) {
+      setSortBy(rememberedSort);
     }
-  }, [userScryfallSort, isPokemon]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rememberedSort]);
 
-  const [scryfallSortDir, setScryfallSortDir] = useState<"asc" | "desc">(
-    "desc"
+  const [sortDir, setSortDir] = useState<"asc" | "desc">(
+    sorts[0]?.firstDirection ?? "asc"
   );
-  const [scryfallGroupBySet, setScryfallGroupBySet] = useState(false);
+  const sortsByDate = sorts.find((sort) => sort.id === sortBy)?.field === "released";
+  const [groupBySet, setGroupBySet] = useState(false);
 
-  // Initialize groupBySet from preferences (only on mount, not on every preference change)
-  const userScryfallGroupBySet = useUserPreferencesStore(
-    (state) => state.preferences?.favoriteScryfallGroupBySet
-  );
+  // Applied once, not on every preference change
+  const rememberedGroupBySet = tcgPrefs.favoriteGroupBySet;
   const groupBySetInitializedRef = useRef(false);
   useEffect(() => {
     if (
       !groupBySetInitializedRef.current &&
-      userScryfallGroupBySet !== undefined
+      rememberedGroupBySet !== undefined
     ) {
-      setScryfallGroupBySet(userScryfallGroupBySet);
+      setGroupBySet(rememberedGroupBySet);
       groupBySetInitializedRef.current = true;
     }
-  }, [userScryfallGroupBySet]);
+  }, [rememberedGroupBySet]);
 
-  // Scryfall Collapse State
   const [collapsedSets, setCollapsedSets] = useState<Set<string>>(new Set());
   const [allSetsCollapsed, setAllSetsCollapsed] = useState(false);
 
-  // Filtered Scryfall Results (Search Mode)
-  const filteredScryfallCards = useMemo(() => {
-    // If empty query in search mode, show nothing (filtering mode only)
-    if (mode === "search" && artSource === "scryfall" && !query.trim())
-      return [];
+  const filteredSearch = useMemo(() => {
+    if (mode === "search" && isCatalogue && !query.trim())
+      return NO_PRINTS;
 
-    let cards = activeSearchData.cards;
+    let prints = searchData.prints;
 
-    // Deduplication is now handled server-side via unique param passed to useScryfallSearch
-    // We trust the API result based on scryfallSearchMode ('cards' or 'prints')
-
-    const activeSetFilters = isPokemon ? pokemonSetFilters : scryfallSetFilters;
-    const activeSortBy = isPokemon ? pokemonSortBy : scryfallSortBy;
-    const activeSortDir = isPokemon ? pokemonSortDir : scryfallSortDir;
-
-    if (activeSetFilters.size > 0) {
-      cards = cards.filter((c) => c.set && activeSetFilters.has(c.set));
+    if (setFilters.size > 0) {
+      prints = prints.filter((p) => p.set && setFilters.has(p.set));
     }
+    if (chosenValues.length > 0) prints = prints.filter((p) => matchesChosen(p, chosenValues));
 
-    if (isPokemon && pokemonExactMatch && query.trim()) {
-      cards = cards.filter((c) => c.name.toLowerCase() === query.trim().toLowerCase());
-    }
-
-    // Sort results
-    if (cards.length > 0) {
-      const isMultiPrintMode = mode === "prints"; // Determine if we are in multi-print mode
-      return [...cards].sort((a, b) => {
-        let comparison = 0;
-
-        if (isMultiPrintMode) {
-          // For multi-print (all prints of one card), 'name' sort is irrelevant (all same name)
-          if (activeSortBy === "name") return 0;
-
-          if (activeSortBy === "released") {
-            const dateA = a.released_at ? new Date(a.released_at).getTime() : 0;
-            const dateB = b.released_at ? new Date(b.released_at).getTime() : 0;
-            comparison = dateA - dateB;
-          } else if (activeSortBy === "set") {
-            comparison = (a.set || "").localeCompare(b.set || "");
-          }
-        } else {
-          // For search results (different cards)
-          if (activeSortBy === "released") {
-            const dateA = a.released_at ? new Date(a.released_at).getTime() : 0;
-            const dateB = b.released_at ? new Date(b.released_at).getTime() : 0;
-            comparison = dateA - dateB;
-          } else if (activeSortBy === "name") {
-            comparison = a.name.localeCompare(b.name);
-          } else if (activeSortBy === "set") {
-            comparison = (a.set || "").localeCompare(b.set || "");
-          }
+    if (query.trim()) {
+      for (const facet of catalogueSource?.filters ?? []) {
+        const keeps = facet.keeps;
+        if (facet.control === "toggle" && keeps && switches[facet.id]) {
+          prints = prints.filter((p) => keeps(p, query));
         }
-        return activeSortDir === "asc" ? comparison : -comparison;
+      }
+    }
+
+    if (prints.length > 0) {
+      return [...prints].sort((a, b) => {
+        let comparison = 0;
+        if (sortsByDate) {
+          const dateA = a.released ? new Date(a.released).getTime() : 0;
+          const dateB = b.released ? new Date(b.released).getTime() : 0;
+          comparison = dateA - dateB;
+        } else {
+          comparison = a.name.localeCompare(b.name);
+        }
+        return sortDir === "asc" ? comparison : -comparison;
       });
     }
 
-    return cards;
+    return prints;
   }, [
-    activeSearchData.cards,
-    scryfallSetFilters,
-    pokemonSetFilters,
-    scryfallSortBy,
-    scryfallSortDir,
-    pokemonSortBy,
-    pokemonSortDir,
-    isPokemon,
-    pokemonExactMatch,
+    searchData.prints,
+    setFilters,
+    chosenValues,
+    sortsByDate,
+    sortDir,
+    switches,
+    catalogueSource,
     query,
-    artSource,
+    isCatalogue,
     mode,
   ]);
 
-  // Local MPC sorting - re-sort based on mpcSortKey
-  // ... (existing code)
-
   const filteredPrints = useMemo(() => {
-    if (!basePrints) return undefined;
-    // Apply set filters to prints if active
-    let prints = basePrints;
-    const activeSetFiltersForPrints = isPokemon ? pokemonSetFilters : scryfallSetFilters;
-    if (activeSetFiltersForPrints.size > 0) {
-      prints = basePrints.filter((p) => p.set && activeSetFiltersForPrints.has(p.set));
+    let entries = printEntries;
+    if (setsInUse.size > 0) {
+      entries = printEntries.filter((e) => e.print.set && setsInUse.has(e.print.set));
+    }
+    if (chosenValues.length > 0) entries = entries.filter((e) => matchesChosen(e.print, chosenValues));
+    for (const facet of catalogueSource?.filters ?? []) {
+      const keeps = facet.keeps;
+      if (facet.control === "toggle" && keeps && switches[facet.id]) {
+        entries = entries.filter((e) => keeps(e.print, query));
+      }
     }
 
-    // Normal Sort for Prints
-    return [...prints].sort((a, b) => {
-      // 1. Pin Selected Card to Top
-      if (scryfallSortKey) {
+    return [...entries].sort((a, b) => {
+      if (catalogueSortKey) {
         const aSelected =
-          stripQuery(a.imageUrl) === stripQuery(scryfallSortKey);
+          stripQuery(a.url) === stripQuery(catalogueSortKey);
         const bSelected =
-          stripQuery(b.imageUrl) === stripQuery(scryfallSortKey);
+          stripQuery(b.url) === stripQuery(catalogueSortKey);
         if (aSelected && !bSelected) return -1;
         if (!aSelected && bSelected) return 1;
       }
 
-      const printsSortBy = isPokemon ? pokemonSortBy : scryfallSortBy;
-      const printsSortDir = isPokemon ? pokemonSortDir : scryfallSortDir;
-
       let comparison = 0;
 
-      if (printsSortBy === "released") {
-        // Look up release date using set code from allScryfallSets map
-        const dateA = allScryfallSets.get(a.set)?.released_at || "";
-        const dateB = allScryfallSets.get(b.set)?.released_at || "";
+      if (sortsByDate) {
+        const dateA = setsById.get(a.print.set)?.released || "";
+        const dateB = setsById.get(b.print.set)?.released || "";
 
-        // Use time for comparison, fallback to 0 if missing
         const timeA = dateA ? new Date(dateA).getTime() : 0;
         const timeB = dateB ? new Date(dateB).getTime() : 0;
         comparison = timeA - timeB;
-      } else if (printsSortBy === "name") {
-        // For prints of the SAME card, name is identical.
-        // Sort by Set Code (alphabetical) as a fallback/primary for these modes
-        comparison = (a.set || "").localeCompare(b.set || "");
-      } else if (printsSortBy === "rarity") {
-        const RARITY_ORDER: Record<string, number> = { common: 0, uncommon: 1, rare: 2, "double rare": 3, "ultra rare": 4, "hyper rare": 5, "illustration rare": 6, "special illustration rare": 7 };
-        const ra = RARITY_ORDER[a.rarity?.toLowerCase() ?? ""] ?? 99;
-        const rb = RARITY_ORDER[b.rarity?.toLowerCase() ?? ""] ?? 99;
-        comparison = ra - rb;
+      } else {
+        // Printings of one card share its name: order by set code instead
+        comparison = (a.print.set || "").localeCompare(b.print.set || "");
       }
 
-      return printsSortDir === "asc" ? comparison : -comparison;
+      return sortDir === "asc" ? comparison : -comparison;
     });
   }, [
-    basePrints,
-    scryfallSetFilters,
-    pokemonSetFilters,
-    isPokemon,
-    scryfallSortBy,
-    scryfallSortDir,
-    pokemonSortBy,
-    pokemonSortDir,
-    allScryfallSets,
-    scryfallSortKey,
+    printEntries,
+    setsInUse,
+    chosenValues,
+    switches,
+    catalogueSource,
+    query,
+    sortsByDate,
+    sortDir,
+    setsById,
+    catalogueSortKey,
     stripQuery,
   ]);
 
-  // Derive available sets from ALL results (before filtering)
-
-  // Local MPC sorting - re-sort based on mpcSortKey
   const sortedMpcCards = useMemo(() => {
     const cards = mpcData.filteredCards;
     if (mpcSortKey && cards.length > 0) {
       const idx = cards.findIndex((c) => c.identifier === mpcSortKey);
       if (idx > 0) {
-        // Move the selected card to the front
         const result = [...cards];
         const [card] = result.splice(idx, 1);
         result.unshift(card);
@@ -625,47 +502,49 @@ export function CardArtContent({
     return cards;
   }, [mpcData.filteredCards, mpcSortKey]);
 
-  // Forward filter count changes (in useEffect to avoid setState during render)
   useEffect(() => {
-    if (artSource === "mpc" && onFilterCountChange) {
+    if (isSecond && onFilterCountChange) {
       onFilterCountChange(mpcData.activeFilterCount);
-    } else if (artSource === "scryfall" && onFilterCountChange) {
-      onFilterCountChange(scryfallSetFilters.size);
+    } else if (isCatalogue && onFilterCountChange) {
+      onFilterCountChange(setsInUse.size + chosenValueCount);
     }
   }, [
-    artSource,
+    isSecond,
+    isCatalogue,
     onFilterCountChange,
     mpcData.activeFilterCount,
-    scryfallSetFilters.size,
+    setsInUse.size,
+    chosenValueCount,
   ]);
 
+  // An empty list from a name search counts as not searched: the window then invites a search
+  const printsSearched = module.catalogue?.cardPictures === "name-search"
+    ? printsData.prints.length > 0
+    : printsData.hasSearched;
   const hasSearched =
     artSource === "upload-library"
       ? true
-      : artSource === "scryfall"
+      : isCatalogue
         ? mode === "prints"
-          ? activePrintsData.hasSearched
-          : activeSearchData.hasSearched
+          ? printsSearched
+          : searchData.hasSearched
         : mpcData.hasSearched;
   const hasResults =
     artSource === "upload-library" ||
-    (artSource === "mpc" && mpcData.filteredCards.length > 0) ||
-    (artSource === "scryfall" &&
+    (isSecond && mpcData.filteredCards.length > 0) ||
+    (isCatalogue &&
       (mode === "prints"
-        ? (filteredPrints && filteredPrints.length > 0)
-        : filteredScryfallCards.length > 0));
+        ? filteredPrints.length > 0
+        : filteredSearch.length > 0));
 
-  // Collapsed source groups state (for MPC source sort mode)
-  // We track both explicitly collapsed sources AND whether "collapse all" mode is active
+  // While allSourcesCollapsed is true, this set holds the expanded sources instead
   const [collapsedSources, setCollapsedSources] = useState<Set<string>>(
     new Set()
   );
   const [allSourcesCollapsed, setAllSourcesCollapsed] = useState(false);
 
-  // MPC Grouping State
   const [mpcGroupBySource, setMpcGroupBySource] = useState(false);
 
-  // Initialize mpcGroupBySource from preferences (only on mount)
   const userMpcGroupBySource = useUserPreferencesStore(
     (state) => state.preferences?.favoriteMpcGroupBySource
   );
@@ -680,68 +559,52 @@ export function CardArtContent({
     }
   }, [userMpcGroupBySource]);
 
-  // Get favorites from user preferences store
   const favoriteMpcSources = useUserPreferencesStore(
-    (s) => s.preferences?.favoriteMpcSources || []
+    (s) => s.preferences?.favoriteMpcSources || EMPTY_ARRAY
   );
   const toggleFavoriteMpcSource = useUserPreferencesStore(
     (s) => s.toggleFavoriteMpcSource
   );
 
-  // Stable favorites snapshots - only update on grouping toggle or query change, not on favorite toggles
-  // This prevents the grouped view from reordering while the user is interacting with it
-  const stableFavoriteSetsRef = useRef<string[]>([]);
+  // Updated only when the grouping or the query changes, so starring a source does not reorder the groups
   const stableFavoriteSourcesRef = useRef<string[]>([]);
   const lastQueryRef = useRef(query);
-  const lastGroupBySetRef = useRef(isPokemon ? pokemonGroupBySet : scryfallGroupBySet);
+  const lastGroupBySetRef = useRef(groupBySet);
   const lastMpcSortByRef = useRef(mpcGroupBySource);
 
-  // Update stable snapshots on grouping changes or query changes
   useEffect(() => {
     const queryChanged = query !== lastQueryRef.current;
-    const activeGroupBySet = isPokemon ? pokemonGroupBySet : scryfallGroupBySet;
-    const groupingChanged = activeGroupBySet !== lastGroupBySetRef.current;
+    const groupingChanged = groupBySet !== lastGroupBySetRef.current;
     const mpcGroupingChanged = mpcGroupBySource !== lastMpcSortByRef.current;
 
     if (queryChanged || groupingChanged || mpcGroupingChanged) {
-      stableFavoriteSetsRef.current = isPokemon ? [...favoritePokemonSets] : [...favoriteScryfallSets];
       stableFavoriteSourcesRef.current = [...favoriteMpcSources];
       lastQueryRef.current = query;
-      lastGroupBySetRef.current = activeGroupBySet;
+      lastGroupBySetRef.current = groupBySet;
       lastMpcSortByRef.current = mpcGroupBySource;
     }
   }, [
     query,
-    scryfallGroupBySet,
-    pokemonGroupBySet,
-    isPokemon,
+    groupBySet,
     mpcGroupBySource,
-    favoriteScryfallSets,
-    favoritePokemonSets,
     favoriteMpcSources,
   ]);
 
-  // Initialize stable snapshots on mount
   useEffect(() => {
-    stableFavoriteSetsRef.current = [...favoriteScryfallSets];
     stableFavoriteSourcesRef.current = [...favoriteMpcSources];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Check if a source should be collapsed (either explicitly or via allCollapsed mode)
   const isSourceCollapsed = useCallback(
     (sourceName: string) => {
       if (allSourcesCollapsed) {
-        // In "all collapsed" mode, only explicitly expanded sources are shown
         return !collapsedSources.has(sourceName);
       }
-      // In normal mode, only explicitly collapsed sources are hidden
       return collapsedSources.has(sourceName);
     },
     [allSourcesCollapsed, collapsedSources]
   );
 
-  // Toggle source collapse state
   const toggleSourceCollapse = useCallback((sourceName: string) => {
     setCollapsedSources((prev) => {
       const next = new Set(prev);
@@ -754,7 +617,6 @@ export function CardArtContent({
     });
   }, []);
 
-  // Handler for MPC card selection
   const handleMpcCardSelect = (card: MpcAutofillCard) => {
     if (onSelectMpcCard) {
       onSelectMpcCard(card);
@@ -764,94 +626,114 @@ export function CardArtContent({
     }
   };
 
-  // MTG cards have R2.5mm corners on a 63mm wide card = 2.5/63 = 3.968% radius
-  // Using percentage ensures proper scaling at any display size (see rounded-[3.968%] below)
+  const tileCard = useCardSize();
+  const tileAspect = cardAspectRatioCss(tileCard);
+  const tileRadius = `${tileCard.cornerRadiusMm}mm`;
+  // The second source's pictures are print-ready, with 1/8 inch of bleed on each side
+  const builtInBleed = {
+    amountMm: BUILT_IN_BLEED_MM,
+    sourceWidthMm: tileCard.widthMm + 2 * BUILT_IN_BLEED_MM,
+    sourceHeightMm: tileCard.heightMm + 2 * BUILT_IN_BLEED_MM,
+  };
 
-  // Debug logging
-
-  // Render a single Scryfall card (search mode)
-  const renderScryfallCard = (card: ScryfallCard, index: number) => {
+  const renderSearchTile = (print: Printing, index: number) => {
     return (
-      <ScryfallCardItem
-        key={`${card.name}-${index}`}
-        card={card}
+      <CatalogueSearchTile
+        key={`${print.name}-${print.ref.id}-${index}`}
+        module={module}
+        print={print}
         index={index}
         highlightSelectedArtId={highlightSelectedArtId ?? null}
         processedDisplayUrl={processedDisplayUrl ?? null}
         onSelectCard={onSelectCard}
+        onSelectPrinting={onSelectPrinting}
         stripQuery={stripQuery}
         query={query}
+        cardSize={cardSize}
+        setsById={setsById}
+        words={tileWords.get(print)}
       />
     );
   };
 
-  const renderPrint = (print: PrintInfo, index: number) => {
+  const renderPrint = (entry: PrintEntry, index: number) => {
+    const { print } = entry;
+    const words = tileWords.get(print);
     const isSelected =
-      stripQuery(highlightSelectedArtId) === stripQuery(print.imageUrl);
-
-    const displayUrl =
-      isSelected && processedDisplayUrl ? processedDisplayUrl : print.imageUrl;
+      stripQuery(highlightSelectedArtId) === stripQuery(entry.url);
 
     return (
       <div
-        key={`${print.set}-${print.number}-${print.faceName || ""}-${index}`}
-        className="relative group cursor-pointer"
+        key={`${print.set}-${print.number}-${print.faces?.[entry.face]?.name || print.name || ""}-${index}`}
+        className={`relative group cursor-pointer ${tileFocusClass}`}
+        style={{ borderRadius: tileRadius }}
         data-testid="artwork-card"
+        data-tile=""
+        role="button"
+        tabIndex={-1}
+        aria-pressed={isSelected}
+        aria-label={printingLabel(print, entry.face, setsById, words)}
         onClick={() => {
-          onSelectCard(query, print.imageUrl);
+          if (onSelectPrinting) onSelectPrinting(print, entry.face);
+          else onSelectCard(query, entry.url);
         }}
       >
-        {/* Container enforces 63:88mm ratio for consistent sizing */}
-        <div
-          className="relative w-full overflow-hidden"
-          style={{ aspectRatio: "63 / 88" }}
-        >
-          <CardImageSvg url={displayUrl} id={`print-${index}`} rounded={true} />
+        <div className="relative">
+          <div
+            className="relative w-full overflow-hidden"
+            style={{ aspectRatio: tileAspect }}
+          >
+            <CataloguePicture
+              module={module}
+              print={print}
+              face={entry.face}
+              preparedUrl={isSelected ? processedDisplayUrl : undefined}
+              id={`print-${index}`}
+              cardSize={cardSize}
+            />
+          </div>
+          {isSelected && (
+            <div className="absolute inset-0 ring-4 ring-green-500 pointer-events-none" style={{ borderRadius: tileRadius }} />
+          )}
         </div>
-        {isSelected && (
-          <div className="absolute inset-0 rounded-[2.5mm] ring-4 ring-green-500 pointer-events-none" />
-        )}
+        {words && <PrintingCaption words={words} />}
       </div>
     );
   };
 
-  // Render a single MPC card with bleed cropping and filter badges
   const renderMpcCard = (card: MpcAutofillCard, index: number) => {
     const isSelected = highlightSelectedMpcId === card.identifier;
-    // Use proxied URLs for consistent loading and caching
     const primaryUrl = getMpcAutofillImageUrl(card.identifier, "small");
     const fallbackUrl = card.smallThumbnailUrl || "";
 
     return (
       <div
         key={`mpc-${index}`}
-        className="relative group cursor-pointer"
+        className={`relative group cursor-pointer ${tileFocusClass}`}
+        style={{ borderRadius: tileRadius }}
         data-testid="artwork-card"
+        data-tile=""
+        role="button"
+        tabIndex={-1}
+        aria-pressed={isSelected}
+        aria-label={`${card.name}, ${card.dpi} DPI, ${card.sourceName}`}
         onClick={() => handleMpcCardSelect(card)}
       >
-        {/* MPC image with bleed cropping via custom SVG component */}
-        {/* Image: 69.35mm × 94.35mm (with 3.175mm bleed/side). Card: 63mm × 88mm. */}
         <div
           className="relative w-full overflow-hidden"
-          style={{ aspectRatio: "63 / 88" }}
+          style={{ aspectRatio: tileAspect }}
         >
           <CardImageSvg
             url={primaryUrl}
             fallbackUrl={fallbackUrl}
             id={card.identifier}
-            bleed={{
-              amountMm: 3.175,
-              sourceWidthMm: 69.35,
-              sourceHeightMm: 94.35,
-            }}
+            bleed={builtInBleed}
             rounded={true}
           />
         </div>
-        {/* Selection ring overlay - matches exact R2.5mm corners */}
         {isSelected && (
-          <div className="absolute inset-0 rounded-[2.5mm] ring-4 ring-green-500 pointer-events-none" />
+          <div className="absolute inset-0 ring-4 ring-green-500 pointer-events-none" style={{ borderRadius: tileRadius }} />
         )}
-        {/* DPI Badge - always visible */}
         <div
           className={`absolute top-2 right-2 text-white text-xs px-2 py-1 rounded transition-all z-30 cursor-pointer hover:scale-105 active:scale-95 ${mpcData.filters.minDpi > 0 && card.dpi >= mpcData.filters.minDpi
             ? "bg-blue-600 hover:bg-blue-500"
@@ -865,8 +747,7 @@ export function CardArtContent({
         >
           {card.dpi} DPI
         </div>
-        {/* Source & Tags - hover overlay */}
-        <div className="absolute bottom-0 left-0 right-0 bg-linear-to-t from-black/80 to-transparent p-2 rounded-b-[2.5mm] z-30 transition-opacity opacity-0 group-hover:opacity-100">
+        <div className="absolute bottom-0 left-0 right-0 bg-linear-to-t from-black/80 to-transparent p-2 z-30 transition-opacity opacity-0 group-hover:opacity-100" style={{ borderBottomLeftRadius: tileRadius, borderBottomRightRadius: tileRadius }}>
           <div
             className={`text-[10px] truncate max-w-full px-2 py-0.5 rounded transition-all inline-block mb-1 cursor-pointer hover:scale-105 active:scale-95 ${mpcData.filters.sourceFilters.has(card.sourceName)
               ? "bg-blue-600 text-white hover:bg-blue-500"
@@ -905,66 +786,87 @@ export function CardArtContent({
     );
   };
 
+  const searchHint = module.catalogue?.searchHint;
   const emptyMessage =
     artSource === "upload-library" ? (
       <>No uploads yet. Upload images to build your library.</>
-    ) : artSource === "scryfall" ? (
+    ) : isCatalogue ? (
       <>
         Search for a card to preview.
-        <br />
-        Supports{" "}
-        <a
-          href="https://scryfall.com/docs/syntax"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline text-blue-500"
-        >
-          Scryfall syntax
-        </a>
-        .
+        {searchHint && (
+          <>
+            <br />
+            {searchHint.map((part, index) =>
+              typeof part === "string" ? (
+                part
+              ) : (
+                <a
+                  key={index}
+                  href={part.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-blue-500"
+                >
+                  {part.label}
+                </a>
+              )
+            )}
+          </>
+        )}
       </>
     ) : (
       <>
         Search for a card to find custom art.
-        <br />
-        Results from{" "}
-        <a
-          href="https://mpcfill.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline text-blue-500"
-        >
-          MPC Autofill
-        </a>
-        .
+        {secondSource && (
+          <>
+            <br />
+            Results from{" "}
+            <a
+              href={secondSource.site}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline text-blue-500"
+            >
+              {secondSource.name}
+            </a>
+            .
+          </>
+        )}
       </>
     );
+  // A failed request is reported as such, not as "No cards found"
+  const searchFailure = isCatalogue && mode === "search" ? searchData.error : null;
+  const listFailure = isCatalogue && mode === "prints" && namesAreShared ? printsData.problem ?? (card?.waits ? chooseStrings.nothing : null) : null;
+  // Printings exist but the source has no picture for any: not an effect of the filters
+  const hasNoPictures = isCatalogue && mode === "prints" && face === 0 && printsData.prints.length > 0 && printEntries.length === 0;
+  const noPictures = hasNoPictures ? failureMessage("no-picture", catalogueSource.name) : null;
   const noResultsMessage =
-    artSource === "scryfall"
+    searchFailure ?? listFailure ?? noPictures ?? (isCatalogue
       ? "No cards found."
-      : `No MPC art found for "${query}"`;
+      : `No ${secondSource?.shortName ?? secondSource?.name ?? ""} art found for "${query}"`);
 
+  // Before filtering, with the query that the loaded results answer
+  const catalogueTotal = mode === "prints" ? printsData.prints.length : searchData.prints.length;
+  const catalogueAsked = mode === "prints" ? query : searchData.answered ?? query;
   const hasResultsButFiltered =
-    (artSource === "mpc" &&
+    (isSecond &&
       mpcData.cards.length > 0 &&
       mpcData.filteredCards.length === 0) ||
-    (artSource === "scryfall" &&
+    (isCatalogue &&
       (mode === "prints"
-        ? activePrintsData.prints &&
-        activePrintsData.prints.length > 0 &&
-        (!filteredPrints || filteredPrints.length === 0)
-        : activeSearchData.cards.length > 0 &&
-        filteredScryfallCards.length === 0 &&
+        ? printsData.prints.length > 0 &&
+        !hasNoPictures &&
+        filteredPrints.length === 0
+        : searchData.prints.length > 0 &&
+        filteredSearch.length === 0 &&
         !!query.trim()));
   const filteredOutMessage =
-    artSource === "mpc"
+    isSecond
       ? `"${query}" had ${mpcData.cards.length} result${mpcData.cards.length > 1 ? "s" : ""}, but current filters return none.`
-      : `"${query}" had ${mode === "prints" ? activePrintsData.prints?.length || 0 : activeSearchData.cards.length} result${(mode === "prints" ? activePrintsData.prints?.length || 0 : activeSearchData.cards.length) !== 1 ? "s" : ""}, but current filters return none.`;
+      : `"${catalogueAsked}" had ${catalogueTotal} result${catalogueTotal !== 1 ? "s" : ""}, but current filters return none.`;
 
-  const activeCollapsedSets = isPokemon ? pokemonCollapsedSets : collapsedSets;
-  const setActiveCollapsedSets = isPokemon ? setPokemonCollapsedSets : setCollapsedSets;
-  const activeToggleSetCollapse = (setCode: string) => {
-    setActiveCollapsedSets((prev) => {
+  const toggleSetCollapse = (setCode: string) => {
+    setCollapsedSets((prev) => {
       const next = new Set(prev);
       if (next.has(setCode)) next.delete(setCode);
       else next.add(setCode);
@@ -978,7 +880,7 @@ export function CardArtContent({
     >
       <div className="flex-1 overflow-y-auto overflow-x-hidden relative scrollbar-thin scrollbar-thumb-gray-300 dark:scrollbar-thumb-gray-600 scrollbar-track-transparent flex flex-col min-h-0">
         <div className="px-6 flex flex-col gap-4 w-full flex-1">
-          {artSource === "mpc" && !filtersCollapsed && (
+          {isSecond && !filtersCollapsed && (
             <CardArtFilterBar
               filters={mpcData.filters}
               cards={mpcData.cards}
@@ -1002,71 +904,47 @@ export function CardArtContent({
             />
           )}
 
-          {artSource === "scryfall" && !filtersCollapsed && (
-            isPokemon ? (
-              <CardArtFilterBar
-                mode="pokemon"
-                availableSets={availableScryfallSets}
-                selectedSets={pokemonSetFilters}
-                onSelectSet={setPokemonSetFilters}
-                sortBy={pokemonSortBy}
-                setSortBy={(v) => setPokemonSortBy(v as "name")}
-                sortDir={pokemonSortDir}
-                setSortDir={setPokemonSortDir}
-                groupBySet={pokemonGroupBySet}
-                onToggleGroupBySet={() => setPokemonGroupBySet((prev) => !prev)}
-                collapsedSets={pokemonCollapsedSets}
-                setCollapsedSets={setPokemonCollapsedSets}
-                allSetsCollapsed={allPokemonSetsCollapsed}
-                setAllSetsCollapsed={setAllPokemonSetsCollapsed}
-                totalCount={
-                  mode === "prints"
-                    ? basePrints?.length || 0
-                    : query.trim()
-                      ? activeSearchData.cards.length
-                      : 0
-                }
-                filteredCount={
-                  mode === "prints"
-                    ? filteredPrints?.length || 0
-                    : filteredScryfallCards.length
-                }
-                exactMatch={pokemonExactMatch}
-                onToggleExactMatch={() => setPokemonExactMatch((prev) => !prev)}
-              />
-            ) : (
-              <CardArtFilterBar
-                mode="scryfall"
-                availableSets={availableScryfallSets}
-                selectedSets={scryfallSetFilters}
-                onSelectSet={setScryfallSetFilters}
-                sortBy={scryfallSortBy}
-                setSortBy={(v) => setScryfallSortBy(v as "name" | "released" | "rarity" | "set")}
-                sortDir={scryfallSortDir}
-                setSortDir={setScryfallSortDir}
-                groupBySet={scryfallGroupBySet}
-                onToggleGroupBySet={() => setScryfallGroupBySet((prev) => !prev)}
-                collapsedSets={collapsedSets}
-                setCollapsedSets={setCollapsedSets}
-                allSetsCollapsed={allSetsCollapsed}
-                setAllSetsCollapsed={setAllSetsCollapsed}
-                totalCount={
-                  mode === "prints"
-                    ? basePrints?.length || 0
-                    : query.trim()
-                      ? activeSearchData.cards.length
-                      : 0
-                }
-                filteredCount={
-                  mode === "prints"
-                    ? filteredPrints?.length || 0
-                    : filteredScryfallCards.length
-                }
-                searchMode={scryfallSearchMode}
-                setSearchMode={setScryfallSearchMode}
-                hideSearchModeSelector={mode === "prints"}
-              />
-            )
+          {isCatalogue && !filtersCollapsed && barSource && (
+            <CardArtFilterBar
+              mode="catalogue"
+              game={gameId}
+              source={barSource}
+              sets={catalogueSets}
+              setsLoading={setsLoading}
+              availableSets={availableSets}
+              selectedSets={setFilters}
+              onSelectSet={setSetFilters}
+              sortBy={sortBy}
+              setSortBy={setSortBy}
+              sortDir={sortDir}
+              setSortDir={setSortDir}
+              groupBySet={groupBySet}
+              onToggleGroupBySet={() => setGroupBySet((prev) => !prev)}
+              collapsedSets={collapsedSets}
+              setCollapsedSets={setCollapsedSets}
+              allSetsCollapsed={allSetsCollapsed}
+              setAllSetsCollapsed={setAllSetsCollapsed}
+              totalCount={
+                mode === "prints"
+                  ? printEntries.length
+                  : query.trim()
+                    ? searchData.prints.length
+                    : 0
+              }
+              filteredCount={
+                mode === "prints"
+                  ? filteredPrints.length
+                  : filteredSearch.length
+              }
+              choices={searchChoices}
+              onChoose={(facetId, value) => setChoices((prev) => ({ ...prev, [facetId]: value }))}
+              switches={switches}
+              onSwitch={(facetId) => setSwitches((prev) => ({ ...prev, [facetId]: !prev[facetId] }))}
+              facetValues={facetValues}
+              pickedValues={pickedValues}
+              onPickValues={(facetId, values) => setPickedValues((prev) => ({ ...prev, [facetId]: values }))}
+              hideSearchChoices={mode === "prints"}
+            />
           )}
 
           {hasResults || hasResultsButFiltered ? (
@@ -1076,13 +954,16 @@ export function CardArtContent({
                   <p className="text-sm font-medium text-center mb-4">
                     {filteredOutMessage}
                   </p>
-                  {/* Clear All Filters button when filters hide all results */}
                   <Button
                     color="red"
                     onClick={
-                      artSource === "mpc"
+                      isSecond
                         ? mpcData.clearFilters
-                        : () => isPokemon ? setPokemonSetFilters(new Set()) : setScryfallSetFilters(new Set())
+                        : () => {
+                          setSetFilters(new Set());
+                          setSwitches({});
+                          setPickedValues({});
+                        }
                     }
                     className="mb-2"
                   >
@@ -1091,7 +972,6 @@ export function CardArtContent({
                 </div>
               )}
 
-              {/* Card Grid */}
               <div className={!filtersCollapsed ? "" : "pt-6"}>
                 {artSource === "upload-library" ? (
                   <UploadLibraryGrid
@@ -1105,73 +985,58 @@ export function CardArtContent({
                     selectedHash={highlightSelectedArtId ?? undefined}
                     onSelectItem={handleUploadLibraryItemSelect}
                     selectedFace={selectedFace}
+                    game={gameId}
                   />
-                ) : artSource === "scryfall" ? (
-                  (isPokemon ? pokemonGroupBySet : scryfallGroupBySet) ? (
-                    /* Grouped by Set */
+                ) : isCatalogue ? (
+                  groupBySet ? (
                     <div className="flex flex-col gap-4">
                       {(() => {
                         const groups = new Map<
                           string,
-                          (ScryfallCard | PrintInfo)[]
+                          (Printing | PrintEntry)[]
                         >();
-                        // Use filteredCards or filteredPrints depending on mode
-                        const list =
+                        const list: (Printing | PrintEntry)[] =
                           mode === "prints"
-                            ? filteredPrints || []
-                            : filteredScryfallCards;
+                            ? filteredPrints
+                            : filteredSearch;
 
                         list.forEach((item) => {
-                          const setCode = item.set || "ukn";
+                          const setCode = ("print" in item ? item.print.set : item.set) || "ukn";
                           if (!groups.has(setCode)) groups.set(setCode, []);
                           groups.get(setCode)!.push(item);
                         });
 
-                        // Sort Groups
-                        // 1. Favorites First
-                        // 2. Then by Sort Preference (Date or Name)
-                        // 3. Then alphabetical by set code as tiebreaker
-                        const activeFavSets = isPokemon ? favoritePokemonSets : favoriteScryfallSets;
-                        const activeSortByGrouped = isPokemon ? pokemonSortBy : scryfallSortBy;
-                        const activeSortDirGrouped = isPokemon ? pokemonSortDir : scryfallSortDir;
-
+                        // Favourites first, then the chosen sort, then the set code
                         const sortedGroups = Array.from(groups.entries()).sort(
                           (a, b) => {
                             const codeA = a[0];
                             const codeB = b[0];
 
-                            // Favorites check
-                            const isFavA = activeFavSets.includes(codeA);
-                            const isFavB = activeFavSets.includes(codeB);
+                            const isFavA = favoriteSets.includes(codeA);
+                            const isFavB = favoriteSets.includes(codeB);
 
                             if (isFavA && !isFavB) return -1;
                             if (!isFavA && isFavB) return 1;
 
-                            // If both favorite or both not favorite, use sort preference
-                            if (activeSortByGrouped === "released") {
-                              const setA = allScryfallSets.get(codeA);
-                              const setB = allScryfallSets.get(codeB);
-                              const dateA = setA?.released_at
-                                ? new Date(setA.released_at).getTime()
+                            if (sortsByDate) {
+                              const releasedA = setsById.get(codeA)?.released;
+                              const releasedB = setsById.get(codeB)?.released;
+                              const dateA = releasedA
+                                ? new Date(releasedA).getTime()
                                 : 0;
-                              const dateB = setB?.released_at
-                                ? new Date(setB.released_at).getTime()
+                              const dateB = releasedB
+                                ? new Date(releasedB).getTime()
                                 : 0;
                               const dateComparison =
-                                activeSortDirGrouped === "asc"
+                                sortDir === "asc"
                                   ? dateA - dateB
                                   : dateB - dateA;
                               if (dateComparison !== 0) return dateComparison;
                             } else {
-                              // Sort by Set Name
-                              const nameA = isPokemon
-                                ? (pokemonSetNames.get(codeA) || codeA)
-                                : (allScryfallSets.get(codeA)?.name || codeA);
-                              const nameB = isPokemon
-                                ? (pokemonSetNames.get(codeB) || codeB)
-                                : (allScryfallSets.get(codeB)?.name || codeB);
+                              const nameA = setsById.get(codeA)?.name || codeA;
+                              const nameB = setsById.get(codeB)?.name || codeB;
                               const nameComparison = nameA.localeCompare(nameB);
-                              return activeSortDirGrouped === "asc"
+                              return sortDir === "asc"
                                 ? nameComparison
                                 : -nameComparison;
                             }
@@ -1181,10 +1046,8 @@ export function CardArtContent({
                         );
 
                         return sortedGroups.map(([setCode, items]) => {
-                          const setInfo = isPokemon ? null : allScryfallSets.get(setCode);
-                          const displayName = isPokemon
-                            ? (pokemonSetNames.get(setCode) || setCode.toUpperCase())
-                            : (setInfo?.name || setCode.toUpperCase());
+                          const setInfo = setsById.get(setCode);
+                          const displayName = setInfo?.name || setCode.toUpperCase();
                           return (
                             <div
                               key={setCode}
@@ -1193,10 +1056,10 @@ export function CardArtContent({
                               <div
                                 role="button"
                                 tabIndex={0}
-                                onClick={() => activeToggleSetCollapse(setCode)}
+                                onClick={() => toggleSetCollapse(setCode)}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter" || e.key === " ")
-                                    activeToggleSetCollapse(setCode);
+                                    toggleSetCollapse(setCode);
                                 }}
                                 className="w-full flex items-center justify-between px-4 py-3 bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-900 transition-colors cursor-pointer"
                               >
@@ -1204,26 +1067,22 @@ export function CardArtContent({
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      if (isPokemon) {
-                                        useUserPreferencesStore.getState().toggleFavoritePokemonSet(setCode);
-                                      } else {
-                                        toggleFavoriteScryfallSet(setCode);
-                                      }
+                                      toggleFavoriteSet(gameId, setCode);
                                     }}
                                     className="p-1 hover:text-yellow-500 transition-colors"
                                     title={
-                                      activeFavSets.includes(setCode)
+                                      favoriteSets.includes(setCode)
                                         ? "Remove from favorites"
                                         : "Add to favorites"
                                     }
                                   >
                                     <Star
-                                      className={`w-4 h-4 ${activeFavSets.includes(setCode) ? "fill-yellow-400 text-yellow-400" : "text-gray-400"}`}
+                                      className={`w-4 h-4 ${favoriteSets.includes(setCode) ? "fill-yellow-400 text-yellow-400" : "text-gray-400"}`}
                                     />
                                   </button>
-                                  {!isPokemon && setInfo?.icon_svg_uri && (
+                                  {setInfo?.icon && (
                                     <img
-                                      src={setInfo.icon_svg_uri}
+                                      src={setInfo.icon}
                                       alt=""
                                       className="w-5 h-5 dark:invert"
                                     />
@@ -1240,27 +1099,21 @@ export function CardArtContent({
                                     {items.length} card
                                     {items.length !== 1 ? "s" : ""}
                                   </span>
-                                  {activeCollapsedSets.has(setCode) ? (
+                                  {collapsedSets.has(setCode) ? (
                                     <ChevronRight className="w-4 h-4" />
                                   ) : (
                                     <ChevronDown className="w-4 h-4" />
                                   )}
                                 </span>
                               </div>
-                              {!activeCollapsedSets.has(setCode) && (
+                              {!collapsedSets.has(setCode) && (
                                 <div className="p-4">
                                   <CardGrid cardSize={cardSize}>
-                                    {items.map((item, idx) => {
-                                      if (mode === "prints")
-                                        return renderPrint(
-                                          item as PrintInfo,
-                                          idx
-                                        );
-                                      return renderScryfallCard(
-                                        item as ScryfallCard,
-                                        idx
-                                      );
-                                    })}
+                                    {items.map((item, idx) =>
+                                      "print" in item
+                                        ? renderPrint(item, idx)
+                                        : renderSearchTile(item, idx)
+                                    )}
                                   </CardGrid>
                                 </div>
                               )}
@@ -1270,29 +1123,19 @@ export function CardArtContent({
                       })()}
                     </div>
                   ) : (
-                    /* Flat Scryfall Grid */
                     <CardGrid cardSize={cardSize}>
-                      {(() => {
-                        const list =
-                          mode === "prints"
-                            ? filteredPrints || []
-                            : filteredScryfallCards;
-                        return list.map((item, idx) => {
-                          if (mode === "prints")
-                            return renderPrint(item as PrintInfo, idx);
-                          return renderScryfallCard(item as ScryfallCard, idx);
-                        });
-                      })()}
+                      {mode === "prints"
+                        ? filteredPrints.map(renderPrint)
+                        : filteredSearch.map(renderSearchTile)}
                     </CardGrid>
                   )
-                ) : /* MPC Rendering */
+                ) : /* The second source */
                   mpcGroupBySource ? (
-                    /* Grouped by Source */
                     <div className="flex flex-col gap-4">
                       {(() => {
                         if (!mpcData.groupedBySource) return null;
 
-                        // Sort groups: favorites first, then alphabetical
+                        // Favourites first; the rest keep their order
                         const sortedGroups = Array.from(
                           mpcData.groupedBySource.entries()
                         ).sort((a, b) => {
@@ -1366,7 +1209,6 @@ export function CardArtContent({
                       })()}
                     </div>
                   ) : (
-                    /* Flat grid for non-source sorting */
                     <CardGrid cardSize={cardSize}>
                       {sortedMpcCards.map(renderMpcCard)}
                     </CardGrid>
@@ -1377,7 +1219,7 @@ export function CardArtContent({
             <div className="flex flex-col items-center justify-center w-full flex-1 text-gray-400 dark:text-gray-500">
               <img
                 src={logoSvg}
-                alt="Proxxied Logo"
+                alt="Deckcut Logo"
                 className="w-24 h-24 mb-4 opacity-50"
               />
               <p className="text-sm font-medium text-center mb-2">
@@ -1386,9 +1228,10 @@ export function CardArtContent({
               {onSwitchSource &&
                 hasSearched &&
                 query.trim() &&
-                artSource === "mpc" && (
+                isSecond &&
+                catalogueSource && (
                   <Button color="blue" onClick={onSwitchSource}>
-                    Switch to Scryfall
+                    Switch to {catalogueSource.name}
                   </Button>
                 )}
             </div>
@@ -1399,61 +1242,65 @@ export function CardArtContent({
   );
 }
 
-interface ScryfallCardItemProps {
-  card: ScryfallCard;
+interface CatalogueSearchTileProps {
+  module: GameModule;
+  print: Printing;
   index: number;
   highlightSelectedArtId: string | null;
   processedDisplayUrl: string | null;
   onSelectCard: CardArtContentProps["onSelectCard"];
+  onSelectPrinting: CardArtContentProps["onSelectPrinting"];
   stripQuery: (url?: string) => string | undefined;
   query: string;
+  cardSize: number;
+  setsById: ReadonlyMap<string, SetInfo>;
+  /** Absent when the picture alone tells it from the card's other printings */
+  words?: TileWords;
 }
 
-function ScryfallCardItem({
-  card,
+function CatalogueSearchTile({
+  module,
+  print,
   index,
   highlightSelectedArtId,
   processedDisplayUrl,
   onSelectCard,
+  onSelectPrinting,
   stripQuery,
   query,
-}: ScryfallCardItemProps) {
+  cardSize,
+  setsById,
+  words,
+}: CatalogueSearchTileProps) {
   const [isFlipped, setIsFlipped] = useState(false);
+  const tileCard = useCardSize();
+  const tileAspect = cardAspectRatioCss(tileCard);
+  const tileRadius = `${tileCard.cornerRadiusMm}mm`;
 
+  const faces = print.faces;
+  // Show the back when only its name matches the query
   useEffect(() => {
-    if (!card.card_faces || card.card_faces.length < 2) return;
+    if (!faces || faces.length < 2) return;
     const q = query.toLowerCase();
     if (!q) return;
-    const frontName = (card.card_faces[0].name || '').toLowerCase();
-    const backName = (card.card_faces[1].name || '').toLowerCase();
+    const frontName = (faces[0].name || '').toLowerCase();
+    const backName = (faces[1].name || '').toLowerCase();
     const shouldFlip = backName.includes(q) && !frontName.includes(q);
     setIsFlipped(shouldFlip);
-  }, [query, card.card_faces]);
+  }, [query, faces]);
 
-  // Determine front/back URLs for DFCs
-  const getDfcUrls = () => {
-    if (!card.card_faces || card.card_faces.length < 2)
-      return { front: card.imageUrls?.[0] || "", back: "" };
-    return {
-      front: card.card_faces[0].imageUrl || card.imageUrls?.[0] || "",
-      back: card.card_faces[1].imageUrl || "",
-    };
-  };
-
-  const { front, back } = getDfcUrls();
+  const front = pictureOf(module, print, "full", 0) || "";
+  const back = faces && faces.length > 1 ? pictureOf(module, print, "full", 1) || "" : "";
   const isDfc = !!back;
 
-  // Current display URL logic
   const currentFaceUrl = isFlipped ? back : front;
+  // Also when the back is selected and the front is showing
   const isSelected =
     stripQuery(highlightSelectedArtId ?? undefined) ===
     stripQuery(currentFaceUrl) ||
     (isDfc &&
       !isFlipped &&
-      stripQuery(highlightSelectedArtId ?? undefined) === stripQuery(back)); // Also highlight if back is selected but we are showing front
-
-  const displayUrl =
-    isSelected && processedDisplayUrl ? processedDisplayUrl : currentFaceUrl;
+      stripQuery(highlightSelectedArtId ?? undefined) === stripQuery(back));
 
   const handleFlip = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1462,44 +1309,61 @@ function ScryfallCardItem({
 
   return (
     <div
-      className="relative group cursor-pointer"
+      className={`relative group cursor-pointer ${tileFocusClass}`}
+      style={{ borderRadius: tileRadius }}
       data-testid="artwork-card"
-      onClick={() =>
-        onSelectCard(card.name, currentFaceUrl, {
-          set: card.set || "",
-          number: card.number || "",
-        })
-      }
+      data-tile=""
+      role="button"
+      tabIndex={-1}
+      aria-pressed={isSelected}
+      aria-label={printingLabel(print, isFlipped ? 1 : 0, setsById, words)}
+      onClick={() => {
+        if (onSelectPrinting) {
+          onSelectPrinting(print, isFlipped ? 1 : 0);
+        } else {
+          onSelectCard(print.name, currentFaceUrl, {
+            set: print.set || "",
+            number: print.number || "",
+            ref: print.ref.id,
+          });
+        }
+      }}
     >
-      {/* Container enforces 63:88mm ratio for consistent sizing */}
-      <div
-        className="relative w-full overflow-hidden"
-        style={{ aspectRatio: "63 / 88" }}
-      >
-        <CardImageSvg
-          url={displayUrl}
-          id={`scry-${index}-${isFlipped ? "back" : "front"}`}
-          rounded={true}
-        />
-      </div>
-
-      {/* Selection Ring */}
-      {isSelected && (
-        <div className="absolute inset-0 rounded-[2.5mm] ring-4 ring-green-500 pointer-events-none" />
-      )}
-
-      {/* Flip Button for DFCs - Styled to match SortableCard */}
-      {isDfc && (
+      <div className="relative">
         <div
+          className="relative w-full overflow-hidden"
+          style={{ aspectRatio: tileAspect }}
+        >
+          <CataloguePicture
+            module={module}
+            print={print}
+            face={isFlipped ? 1 : 0}
+            preparedUrl={isSelected ? processedDisplayUrl : undefined}
+            id={`scry-${index}-${isFlipped ? "back" : "front"}`}
+            cardSize={cardSize}
+          />
+        </div>
+
+        {isSelected && (
+          <div className="absolute inset-0 ring-4 ring-green-500 pointer-events-none" style={{ borderRadius: tileRadius }} />
+        )}
+      </div>
+      {words && <PrintingCaption words={words} />}
+
+      {isDfc && (
+        <button
+          type="button"
+          tabIndex={-1}
+          data-tile-control=""
           onClick={handleFlip}
-          className={`absolute right-[4px] top-2 w-6 h-6 rounded-sm flex items-center justify-center cursor-pointer group-hover:opacity-100 select-none z-20 transition-colors ${isFlipped
+          className={`no-active-translate absolute right-[4px] top-2 w-6 h-6 rounded-sm flex items-center justify-center cursor-pointer group-hover:opacity-100 select-none z-20 transition-colors ${isFlipped
             ? "bg-blue-500 text-white opacity-100"
             : "bg-white text-gray-700 opacity-50 hover:bg-gray-100"
             }`}
           title={isFlipped ? "Show front" : "Show back"}
         >
           <RefreshCw className="w-3.5 h-3.5" />
-        </div>
+        </button>
       )}
     </div>
   );

@@ -1,7 +1,3 @@
-/**
- * GammaSection - Gamma correction control
- */
-
 import { memo } from 'react';
 import { StyledSlider } from '../../common/StyledSlider';
 import type { SectionProps } from './index';

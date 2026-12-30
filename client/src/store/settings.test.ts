@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { useSettingsStore } from "./settings";
+import { migrateTwoSidedSettings, useSettingsStore } from "./settings";
 import { CONSTANTS } from "@/constants/commonConstants";
 import { DarkenMode } from "../../../shared/types";
+import { DEFAULT_RENDER_PARAMS } from "../components/CardCanvas/types";
 
 // Mock dependencies
 vi.mock("./undoRedo", () => ({
@@ -316,10 +317,23 @@ describe("useSettingsStore", () => {
             expect(useSettingsStore.getState().defaultCardbackId).toBe("custom-back");
         });
 
+        it("loading an old project or default that still has extra bleed on backs drops it, without effect", () => {
+            const old = { columns: 3, twoSidedBackBleedMm: 1, exportMode: "fronts" } as Parameters<typeof migrateTwoSidedSettings>[0];
+            expect(migrateTwoSidedSettings(old)).toEqual({ columns: 3, exportMode: "fronts" });
+            useSettingsStore.getState().setAllSettings(old);
+            expect(useSettingsStore.getState()).not.toHaveProperty("twoSidedBackBleedMm");
+            expect(useSettingsStore.getState().columns).toBe(3);
+        });
+
         it("setExportMode should update setting", () => {
             const { setExportMode } = useSettingsStore.getState();
             setExportMode("duplex");
-            expect(useSettingsStore.getState().exportMode).toBe("duplex");
+            // "Fronts and backs, two-sided" is the two-sided switch
+            expect(useSettingsStore.getState().twoSidedPrinting).toBe(true);
+            expect(useSettingsStore.getState().exportMode).not.toBe("duplex");
+            setExportMode("backs");
+            expect(useSettingsStore.getState().twoSidedPrinting).toBe(false);
+            expect(useSettingsStore.getState().exportMode).toBe("backs");
         });
 
         it("setHasHydrated should update setting", () => {
@@ -429,6 +443,30 @@ describe("useSettingsStore", () => {
         });
     });
 
+    describe("what is chosen of the filters games declare", () => {
+        it("is kept as it is set, without filters that have nothing chosen", () => {
+            const { setFilterByFacet } = useSettingsStore.getState();
+            setFilterByFacet({ "a.color": ["red"], "a.cost": [] });
+            expect(useSettingsStore.getState().filterByFacet).toEqual({ "a.color": ["red"] });
+            setFilterByFacet({ "a.color": [] });
+            expect(useSettingsStore.getState().filterByFacet).toEqual({});
+        });
+
+        it("is nothing in a project that does not store it, and goes with a reset", () => {
+            useSettingsStore.setState({ filterByFacet: { "a.color": ["red"] } });
+            useSettingsStore.getState().loadProjectSettings({ columns: 4 });
+            expect(useSettingsStore.getState().filterByFacet).toEqual({});
+            useSettingsStore.setState({ filterByFacet: { "a.color": ["red"] } });
+            useSettingsStore.getState().resetSettings();
+            expect(useSettingsStore.getState().filterByFacet).toEqual({});
+        });
+
+        it("sorts by an id a game declares, as any other", () => {
+            useSettingsStore.getState().setSortBy("inventedType");
+            expect(useSettingsStore.getState().sortBy).toBe("inventedType");
+        });
+    });
+
     describe("resetSettings", () => {
         it("should reset to default settings", () => {
             // Modify some settings first
@@ -447,6 +485,15 @@ describe("useSettingsStore", () => {
             expect(state.rows).toBe(3);
             expect(state.zoom).toBe(1);
             expect(state.sortBy).toBe("manual");
+        });
+
+        it("should default the darken edge width to the value the pre-rendered darken blobs use", () => {
+            useSettingsStore.setState({ darkenEdgeWidth: 0.3 });
+
+            useSettingsStore.getState().resetSettings();
+
+            // Exports reuse the cached darkened blobs only when the settings match DEFAULT_RENDER_PARAMS
+            expect(useSettingsStore.getState().darkenEdgeWidth).toBe(DEFAULT_RENDER_PARAMS.darkenEdgeWidth);
         });
     });
 });

@@ -5,7 +5,6 @@ import fs from 'fs';
 import pkg from 'electron-updater';
 const { autoUpdater } = pkg;
 
-// Settings file for persistent electron-specific settings
 function getSettingsPath() {
     return path.join(app.getPath('userData'), 'electron-settings.json');
 }
@@ -32,11 +31,10 @@ function saveElectronSettings(settings: { autoUpdateEnabled?: boolean, updateCha
     }
 }
 
-// Handle ESM imports for __dirname
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Global error handlers to catch silent crashes
+// A packaged app has no console: crashes are written to crash.log in userData
 process.on('uncaughtException', (error) => {
     const logPath = path.join(app.getPath('userData'), 'crash.log');
     fs.appendFileSync(logPath, `[${new Date().toISOString()}] Uncaught Exception: ${error.stack || error}\n`);
@@ -51,24 +49,20 @@ process.on('unhandledRejection', (reason) => {
 });
 
 let mainWindow: BrowserWindow | null = null;
-let serverPort = 3001; // Default port, will be updated if server starts successfully
+let serverPort = 3001; // Replaced by the actual port once the server starts
 
-// Auto-updater logging
 autoUpdater.logger = console;
 
-// Configure update channel based on user preference or version
-// Users can choose: 'latest' (all updates) or 'stable' (major versions only)
+/** 'latest': every release. 'stable': only major releases and those promoted to stable. */
 function configureUpdateChannel() {
     const settings = loadElectronSettings();
 
-    // Check if user has set a specific channel
     if (settings.updateChannel === 'stable' || settings.updateChannel === 'latest') {
         autoUpdater.channel = settings.updateChannel;
         console.log(`[Electron] Update channel: ${settings.updateChannel} (user preference)`);
         return;
     }
 
-    // Default to 'latest' channel for all users
     autoUpdater.channel = 'latest';
     console.log('[Electron] Update channel: latest (default)');
 }
@@ -76,9 +70,6 @@ function configureUpdateChannel() {
 function createWindow() {
     const isDev = !app.isPackaged;
 
-    // In production, most files are inside app.asar
-    // Use path.join(__dirname, ...) for asar-packed files
-    // Use process.resourcesPath for extraResources (unpacked files)
     const iconPath = isDev
         ? path.join(__dirname, '../../client/public/pwa-512x512.png')
         : path.join(process.resourcesPath, 'app.asar', 'client', 'dist', 'pwa-512x512.png');
@@ -94,14 +85,13 @@ function createWindow() {
         },
     });
 
-    // Force system theme
     nativeTheme.themeSource = 'system';
 
     if (isDev) {
         const url = `http://localhost:5173?serverPort=${serverPort}`;
         mainWindow.loadURL(url);
     } else {
-        // In prod with asar, __dirname is electron/dist/, need ../../ to reach root
+        // __dirname is electron/dist inside app.asar
         const indexPath = path.join(__dirname, '../../client/dist/index.html');
         console.log('[Electron] Loading index from:', indexPath);
         mainWindow.loadFile(indexPath, {
@@ -113,7 +103,6 @@ function createWindow() {
         mainWindow.webContents.openDevTools();
     }
 
-    // Create Menu
     const template: MenuItemConstructorOptions[] = [
         {
             label: 'File',
@@ -152,7 +141,7 @@ function createWindow() {
             label: 'Help',
             submenu: [
                 {
-                    label: 'About Proxxied',
+                    label: 'About Deckcut',
                     click: () => {
                         mainWindow?.webContents.send('show-about');
                     }
@@ -170,11 +159,10 @@ function createWindow() {
     const menu = Menu.buildFromTemplate(template);
     Menu.setApplicationMenu(menu);
 
-    // Check for updates on startup (if enabled)
     if (app.isPackaged) {
         configureUpdateChannel();
         const settings = loadElectronSettings();
-        if (settings.autoUpdateEnabled !== false) { // Default to enabled
+        if (settings.autoUpdateEnabled !== false) { // Enabled by default
             autoUpdater.checkForUpdatesAndNotify();
         } else {
             console.log('[Electron] Auto-update check disabled by user');
@@ -186,7 +174,6 @@ function createWindow() {
     });
 }
 
-// IPC Handlers for Auto-Updater
 ipcMain.handle('check-for-updates', () => {
     if (app.isPackaged) {
         return autoUpdater.checkForUpdatesAndNotify();
@@ -202,7 +189,6 @@ ipcMain.handle('install-update', () => {
     return autoUpdater.quitAndInstall();
 });
 
-// Forward auto-updater events to renderer
 autoUpdater.on('checking-for-update', () => {
     mainWindow?.webContents.send('update-status', 'checking');
 });
@@ -228,36 +214,31 @@ autoUpdater.on('update-downloaded', (info: unknown) => {
 });
 
 app.whenReady().then(async () => {
-    // Start the Express server inside Electron's process
-    // This makes the app standalone (no Node.js required on user machine)
+    // The Express server runs inside Electron's process, so users need no Node.js
     const isDev = !app.isPackaged;
 
-    // In dev, use relative path from electron/dist/
-    // In production, server is in extraResources (resources/server/)
     let serverDir: string;
     let serverScript: string;
     if (isDev) {
         serverDir = path.join(__dirname, '../../server');
         serverScript = path.join(serverDir, 'dist/server/src/index.js');
     } else {
-        // extraResources are copied to the resources folder
+        // Packaged through electron-builder's extraResources, outside app.asar
         serverDir = path.join(process.resourcesPath, 'server');
         serverScript = path.join(serverDir, 'dist/server/src/index.js');
     }
 
-    // Log paths for debugging
     console.log('[Electron] Server dir:', serverDir);
     console.log('[Electron] Server script:', serverScript);
     console.log('[Electron] Script exists:', fs.existsSync(serverScript));
 
     try {
-        // Dynamic import to run server in Electron's process
         const serverModule = await import(pathToFileURL(serverScript).href);
         console.log('[Electron] Server Module Keys:', Object.keys(serverModule));
         const startServer = serverModule.startServer;
 
         if (startServer) {
-            serverPort = await startServer(0); // 0 = random available port
+            serverPort = await startServer(0);
             console.log('[Electron] Server started on port:', serverPort);
         } else {
             console.error('[Electron] startServer function not found in server module');
@@ -282,7 +263,7 @@ app.whenReady().then(async () => {
     });
     ipcMain.handle('get-auto-update-enabled', () => {
         const settings = loadElectronSettings();
-        return settings.autoUpdateEnabled !== false; // Default to true
+        return settings.autoUpdateEnabled !== false;
     });
     ipcMain.handle('set-auto-update-enabled', (_event, enabled: boolean) => {
         saveElectronSettings({ autoUpdateEnabled: enabled });
@@ -290,7 +271,6 @@ app.whenReady().then(async () => {
         return true;
     });
 
-    // Moxfield deck fetch handler - uses Chromium's network stack to bypass Cloudflare
     ipcMain.handle('fetch-moxfield-deck', async (_event, deckId: string) => {
         const MOXFIELD_API = 'https://api2.moxfield.com/v2';
         const url = `${MOXFIELD_API}/decks/all/${deckId}`;
@@ -299,8 +279,7 @@ app.whenReady().then(async () => {
         console.log(`[Electron/Moxfield] URL: ${url}`);
 
         try {
-            // Use net.fetch which goes through Chromium's network stack
-            // This gives us authentic browser TLS fingerprints that Cloudflare accepts
+            // net.fetch uses Chromium's network stack, whose TLS fingerprint Moxfield's Cloudflare protection accepts
             console.log('[Electron/Moxfield] Using net.fetch (Chromium network stack)');
 
             const response = await net.fetch(url, {

@@ -1,9 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+// The parts of useSortable's return value that SortableCard reads
+type SortableMockResult = {
+    attributes: Record<string, unknown>;
+    listeners: Record<string, unknown>;
+    setNodeRef: (node: HTMLElement | null) => void;
+    transform: { x: number; y: number; scaleX: number; scaleY: number } | null;
+    transition: string | null;
+    isDragging: boolean;
+};
+
 // Mock dependencies with vi.hoisted
 const { mockUseSortable, mockOpenModal, mockToggleSelection, mockToggleFlip } = vi.hoisted(() => ({
-    mockUseSortable: vi.fn(() => ({
+    mockUseSortable: vi.fn((): SortableMockResult => ({
         attributes: { role: 'button' },
         listeners: { onPointerDown: vi.fn() },
         setNodeRef: vi.fn(),
@@ -183,7 +193,7 @@ describe('SortableCard', () => {
             mockSelectedCards = new Set(['test-uuid']);
 
             const { container } = render(<SortableCard {...defaultProps} />);
-            const overlay = container.querySelector('.bg-blue-500\\/30');
+            const overlay = container.querySelector('.bg-blue-500\\/10');
             expect(overlay).not.toBeNull();
         });
 
@@ -541,7 +551,7 @@ describe('SortableCard', () => {
                 />
             );
 
-            const overlay = container.querySelector('.bg-blue-500\\/30');
+            const overlay = container.querySelector('.bg-blue-500\\/10');
             expect(overlay).toBeNull();
         });
 

@@ -1,35 +1,29 @@
-import { forwardRef, type HTMLAttributes, type ReactNode, useMemo } from 'react';
+import { forwardRef, type HTMLAttributes, type ReactNode, useImperativeHandle, useMemo, useRef } from 'react';
+import { useRovingTiles } from '@/hooks/useRovingTiles';
 
 interface CardGridProps extends HTMLAttributes<HTMLDivElement> {
     children: ReactNode;
     className?: string;
-    /** Card size multiplier for desktop (1.0 = 250px, 0.5 = 125px, 2.0 = 500px). Default: 1.0 */
+    /** Column width multiplier on desktop: 1 is 275px */
     cardSize?: number;
 }
 
-/**
- * A responsive grid component for displaying artwork cards.
- * 
- * Layout:
- * - Mobile portrait: 2 fixed columns
- * - Mobile landscape: auto-fill 100px columns
- * - Desktop: auto-fill columns (default 180px, adjustable via cardSize prop)
- * 
- * Gap:
- * - Mobile: gap-2
- * - Desktop: gap-4
- */
+/** Responsive grid of card tiles, navigable with the arrow keys. */
 export const CardGrid = forwardRef<HTMLDivElement, CardGridProps>(({ children, className = '', cardSize = 1.0, ...props }, ref) => {
     const desktopColumnWidth = useMemo(() => Math.round(275 * cardSize), [cardSize]);
 
-    // Use CSS custom property to set grid column width dynamically on desktop
     const gridStyle = useMemo(() => ({
         '--card-grid-col-width': `${desktopColumnWidth}px`,
     } as React.CSSProperties), [desktopColumnWidth]);
 
+    const grid = useRef<HTMLDivElement>(null);
+    useImperativeHandle(ref, () => grid.current!, []);
+    const keyboard = useRovingTiles(grid);
+
     return (
         <div
-            ref={ref}
+            ref={grid}
+            {...keyboard}
             className={`grid grid-cols-2 max-lg:landscape:grid-cols-[repeat(auto-fill,100px)] lg:grid-cols-[repeat(auto-fill,var(--card-grid-col-width,250px))] gap-4 lg:gap-6 justify-center ${className}`}
             style={{ ...gridStyle, ...props.style }}
             {...props}

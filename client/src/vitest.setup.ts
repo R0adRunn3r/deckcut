@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import 'fake-indexeddb/auto';
 import { webcrypto } from 'crypto';
-import { afterAll, vi } from 'vitest';
+import { afterAll, beforeEach, vi } from 'vitest';
 import { ImageProcessor } from './helpers/imageProcessor.ts';
 
 
@@ -9,11 +9,19 @@ if (!globalThis.crypto) {
   globalThis.crypto = webcrypto as unknown as Crypto;
 }
 
+// Node 25+ has its own localStorage, which does not work without a backing file and shadows jsdom's.
+const page = (globalThis as { jsdom?: { window: Window } }).jsdom?.window;
+if (page) {
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
+    Object.defineProperty(globalThis, name, { value: page[name], configurable: true, writable: true });
+  }
+}
+
 if (!Element.prototype.scrollTo) {
   Element.prototype.scrollTo = function () { };
 }
 
-// JSDOM doesn't implement Blob.arrayBuffer(), so this polyfills it.
+// jsdom does not implement Blob.arrayBuffer().
 if (!Blob.prototype.arrayBuffer) {
   Blob.prototype.arrayBuffer = function () {
     return new Promise((resolve, reject) => {
@@ -30,7 +38,7 @@ if (!Blob.prototype.arrayBuffer) {
   };
 }
 
-// Mock Worker to avoid spawning threads in tests
+// Avoids spawning threads in tests
 class MockWorker {
   url: string;
   onmessage: ((this: Worker, ev: MessageEvent) => void) | null = null;
@@ -46,15 +54,19 @@ class MockWorker {
 }
 global.Worker = MockWorker as unknown as typeof Worker;
 
-// Mock fetch globally to prevent undici connection pools from hanging the process
+// An unmocked fetch leaves undici connection pools that keep the process alive
 vi.stubGlobal('fetch', vi.fn());
 
 import { db } from './db';
+import { setServerStatusForTests } from './store/serverStatus';
+
+// Tests run as if the server answered at startup; tests of the no-server behaviour switch it off.
+setServerStatusForTests('available');
+beforeEach(() => setServerStatusForTests('available'));
 import { debugLog } from './helpers/debug.ts';
 
 afterAll(() => {
-  // Ensure we are using real timers for the cleanup delay,
-  // in case a test file left fake timers active.
+  // A test file may have left fake timers active
   try {
     vi.useRealTimers();
   } catch (e) {
@@ -62,10 +74,9 @@ afterAll(() => {
   }
 
   try {
-    // Clean up ImageProcessor workers synchronously (now that cancelAll is implemented)
     ImageProcessor.destroyAll();
 
-    // Close Dexie connection immediately to prevent hanging
+    // An open Dexie connection keeps the process alive
     if (db && db.isOpen()) {
       db.close();
     }
@@ -73,17 +84,14 @@ afterAll(() => {
     console.error('[vitest.setup] Error during teardown:', e);
   }
 
-  // Force exit to prevent hanging processes (e.g. from JSDOM or other libs)
-  // This is a pragmatic fix for the persistent "close timed out" error.
 });
 
-// Suppress unhandled rejections from Dexie during teardown
+// Dexie rejects pending operations when the database closes during teardown
 process.on('unhandledRejection', (err: unknown) => {
   const e = err as { name?: string; message?: string } | null;
   if (e?.name === 'DatabaseClosedError' || e?.message?.includes('Database has been closed')) {
     return;
   }
-  // Also suppress "Error: Database has been closed" which might be a simple Error type
   if (e instanceof Error && e.message === 'Database has been closed') {
     return;
   }
@@ -92,6 +100,5 @@ process.on('unhandledRejection', (err: unknown) => {
     return;
   }
 
-  // Re-throw other errors
   console.error('Unhandled Rejection:', err);
 });

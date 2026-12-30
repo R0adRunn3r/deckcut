@@ -1,29 +1,20 @@
-/**
- * Centralized settings serialization for workers.
- * This ensures both display and PDF paths use identical settings.
- */
-
 import type { SourceTypeSettings } from './layout';
 import { useSettingsStore } from '../store/settings';
 import { CONSTANTS } from '@/constants/commonConstants';
-import type { DarkenMode } from '@/types';
+import type { BleedFill, DarkenMode } from '@/types';
+import type { BleedSolidMode } from './bleedFill';
+import type { ResampleMethod } from './resample/kernel';
+import type { PictureFit } from './cardSize';
 
-/**
- * Normalized settings for worker consumption.
- * All units are converted to mm for consistency.
- */
 interface WorkerBleedSettings {
-    // Global bleed toggle and width (always in mm)
     bleedEdge: boolean;
     bleedEdgeWidthMm: number;
 
-    // Source type settings (already normalized)
     sourceSettings: SourceTypeSettings;
 
-    // Source bleed amount for images with built-in bleed (always in mm)
+    // Built-in bleed of the pictures that have one, in mm
     withBleedSourceAmount: number;
 
-    // Processing options
     darkenMode: DarkenMode;
     darkenThreshold: number;
     darkenContrast: number;
@@ -34,33 +25,42 @@ interface WorkerBleedSettings {
     darkenApplyToScryfall: boolean;
     darkenApplyToMpc: boolean;
     darkenApplyToUploads: boolean;
+    darkenApplyToCardbacks: boolean;
     dpi: number;
+
+    // Default: extend
+    bleedFill?: BleedFill;
+    bleedSolidMode?: BleedSolidMode;
+    bleedSolidColor?: string;
+    // Whether transparent areas of the user's own pictures stay clear; default: true
+    keepTransparency?: boolean;
+
+    // Default: bilinear
+    resampleFilter?: ResampleMethod;
+
+    cardWidthMm: number;
+    cardHeightMm: number;
+    cardCornerRadiusMm: number;
+    // For pictures whose shape is not the card's; default: fill
+    pictureFit?: PictureFit;
 }
 
-/**
- * Full settings object for PDF worker.
- * Extends bleed settings with page layout parameters.
- */
 export interface WorkerPdfSettings extends WorkerBleedSettings {
-    // Page layout
     pageWidth: number;
     pageHeight: number;
     pageSizeUnit: 'mm' | 'in';
     columns: number;
     rows: number;
 
-    // Positioning
     cardSpacingMm: number;
     cardPositionX: number;
     cardPositionY: number;
 
-    // Back-specific positioning
     useCustomBackOffset: boolean;
     cardBackPositionX: number;
     cardBackPositionY: number;
     perCardBackOffsets: Record<number, { x: number; y: number; rotation: number }>;
 
-    // Guide settings
     guideColor: string;
     guideWidthCssPx: number;
     cutLineStyle: 'none' | 'edges' | 'full';
@@ -72,23 +72,22 @@ export interface WorkerPdfSettings extends WorkerBleedSettings {
     registrationMarks: 'none' | '3' | '4';
     registrationMarksPortrait: boolean;
 
-    // Right-align incomplete rows (for backs export)
+    // Right-aligns incomplete rows, for the export of backs
     rightAlignRows?: boolean;
+
+    // The printer profile and its correction are resolved by the export runner
+    twoSidedPrinting?: boolean;
+    twoSidedBacks?: 'own' | 'same' | 'blank';
+    twoSidedBackGuides?: 'hide' | 'show' | 'only';
 }
 
-/**
- * Serialize current settings store state to WorkerBleedSettings.
- * Use this for image processing workers.
- */
 function serializeBleedSettingsForWorker(): WorkerBleedSettings {
     const state = useSettingsStore.getState();
 
-    // Convert bleed width to mm if needed
     const bleedEdgeWidthMm = state.bleedEdgeUnit === 'in'
         ? state.bleedEdgeWidth * CONSTANTS.MM_PER_IN
         : state.bleedEdgeWidth;
 
-    // Build normalized source settings
     const sourceSettings: SourceTypeSettings = {
         withBleedTargetMode: state.withBleedTargetMode,
         withBleedTargetAmount: state.withBleedTargetAmount,
@@ -111,36 +110,38 @@ function serializeBleedSettingsForWorker(): WorkerBleedSettings {
         darkenApplyToScryfall: state.darkenApplyToScryfall,
         darkenApplyToMpc: state.darkenApplyToMpc,
         darkenApplyToUploads: state.darkenApplyToUploads,
+        darkenApplyToCardbacks: state.darkenApplyToCardbacks,
         dpi: state.dpi,
+        bleedFill: state.bleedFill,
+        bleedSolidMode: state.bleedSolidMode,
+        bleedSolidColor: state.bleedSolidColor,
+        keepTransparency: state.keepTransparency,
+        resampleFilter: state.resampleFilter,
+        cardWidthMm: state.cardWidthMm,
+        cardHeightMm: state.cardHeightMm,
+        cardCornerRadiusMm: state.cardCornerRadiusMm,
+        pictureFit: state.pictureFit,
     };
 }
 
-/**
- * Serialize current settings store state to WorkerPdfSettings.
- * Use this for PDF export workers.
- */
 export function serializePdfSettingsForWorker(): WorkerPdfSettings {
     const state = useSettingsStore.getState();
     const bleedSettings = serializeBleedSettingsForWorker();
 
     return {
         ...bleedSettings,
-        // Page layout
         pageWidth: state.pageWidth,
         pageHeight: state.pageHeight,
         pageSizeUnit: state.pageSizeUnit,
         columns: state.columns,
         rows: state.rows,
-        // Positioning
         cardSpacingMm: state.cardSpacingMm,
         cardPositionX: state.cardPositionX,
         cardPositionY: state.cardPositionY,
-        // Back-specific positioning
         useCustomBackOffset: state.useCustomBackOffset,
         cardBackPositionX: state.cardBackPositionX,
         cardBackPositionY: state.cardBackPositionY,
         perCardBackOffsets: state.perCardBackOffsets,
-        // Guides
         guideColor: state.guideColor,
         guideWidthCssPx: state.guideWidth,
         cutLineStyle: state.cutLineStyle,
@@ -149,5 +150,8 @@ export function serializePdfSettingsForWorker(): WorkerPdfSettings {
         cutGuideLengthMm: state.cutGuideLengthMm,
         registrationMarks: state.registrationMarks,
         registrationMarksPortrait: state.registrationMarksPortrait,
+        twoSidedPrinting: state.twoSidedPrinting,
+        twoSidedBacks: state.twoSidedBacks,
+        twoSidedBackGuides: state.twoSidedBackGuides,
     };
 }

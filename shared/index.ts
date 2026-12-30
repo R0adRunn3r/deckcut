@@ -1,1 +1,1 @@
-export { CardOption, PrintInfo, ScryfallCard } from './types';
+export type { CardOption, PrintInfo, ScryfallCard } from './types.js';

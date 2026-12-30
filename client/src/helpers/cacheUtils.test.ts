@@ -1,12 +1,34 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import 'fake-indexeddb/auto';
 import { db } from '../db';
-import { enforceImageCacheLimits, enforceMetadataCacheLimits, getImageCacheStats } from './cacheUtils';
+import { dropPreRenderedEffects, enforceImageCacheLimits, enforceMetadataCacheLimits, getImageCacheStats } from './cacheUtils';
 
 describe('cacheUtils', () => {
     beforeEach(async () => {
         // Clear the imageCache table before each test
         await db.imageCache.clear();
+    });
+
+    describe('dropPreRenderedEffects', () => {
+        beforeEach(async () => {
+            await db.effectCache.clear();
+        });
+
+        it('drops every entry made from one image, at any resolution and fill, and no other image\'s', async () => {
+            const entry = (key: string) => ({ key, blob: new Blob(['effect']), size: 6, cachedAt: Date.now() });
+            await db.effectCache.bulkAdd([
+                entry('abc-std:900:1a2b3c4d'),
+                entry('abc-std:600:solid:#000000|lanczos3:1a2b3c4d'),
+                entry('abc-std-2:900:1a2b3c4d'),
+                entry('abc:900:1a2b3c4d'),
+            ]);
+
+            await dropPreRenderedEffects('abc-std');
+
+            expect((await db.effectCache.toCollection().primaryKeys()).sort()).toEqual(['abc-std-2:900:1a2b3c4d', 'abc:900:1a2b3c4d']);
+            // Nothing kept for an image: nothing happens
+            await expect(dropPreRenderedEffects('never-seen')).resolves.toBeUndefined();
+        });
     });
 
     describe('enforceImageCacheLimits', () => {

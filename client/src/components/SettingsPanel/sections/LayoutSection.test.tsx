@@ -6,6 +6,7 @@ import React from 'react';
 const mockState = vi.hoisted(() => ({
     columns: 3,
     rows: 3,
+    gridAdjustedForCardSize: null as { columns: number; rows: number } | null,
 }));
 
 const mockSetters = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ vi.mock('@/store/settings', () => ({
         const state = {
             columns: mockState.columns,
             rows: mockState.rows,
+            gridAdjustedForCardSize: mockState.gridAdjustedForCardSize,
             setColumns: mockSetters.setColumns,
             setRows: mockSetters.setRows,
         };
@@ -45,7 +47,9 @@ vi.mock('@/components/common', () => ({
         onChange,
         onBlur,
         placeholder,
+        'aria-describedby': describedBy,
     }: {
+        'aria-describedby'?: string;
         id?: string;
         className?: string;
         min?: number;
@@ -67,6 +71,7 @@ vi.mock('@/components/common', () => ({
             onChange={onChange}
             onBlur={onBlur}
             placeholder={placeholder}
+            aria-describedby={describedBy}
         />
     )),
 }));
@@ -90,6 +95,27 @@ describe('LayoutSection', () => {
         vi.clearAllMocks();
         mockState.columns = 3;
         mockState.rows = 3;
+        mockState.gridAdjustedForCardSize = null;
+    });
+
+    describe('after a card size change moved the grid', () => {
+        it('says nothing while the grid is as the user left it', () => {
+            render(<LayoutSection />);
+            expect(screen.queryByText(/the most that fit/)).toBeNull();
+            expect(screen.getByTestId('columns-input').getAttribute('aria-describedby')).toBeNull();
+        });
+
+        it('says what the grid was set to, under Columns and Rows, tied to both and read out politely', () => {
+            mockState.columns = 2;
+            mockState.rows = 2;
+            mockState.gridAdjustedForCardSize = { columns: 2, rows: 2 };
+            render(<LayoutSection />);
+            const note = screen.getByText('Set to 2 × 2, the most that fit at this size.');
+            expect(note.parentElement?.getAttribute('aria-live')).toBe('polite');
+            for (const id of ['columns-input', 'rows-input']) {
+                expect(screen.getByTestId(id).getAttribute('aria-describedby')).toBe(note.id);
+            }
+        });
     });
 
     describe('rendering', () => {

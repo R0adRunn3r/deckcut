@@ -58,10 +58,10 @@ const mockShowErrorToast = vi.hoisted(() => vi.fn());
 vi.mock('@/store/toast', () => ({
     useToastStore: Object.assign(
         vi.fn((selector) => {
-            const state = { showSuccessToast: mockShowSuccessToast, showErrorToast: mockShowErrorToast };
+            const state = { showDoneToast: mockShowSuccessToast, showErrorToast: mockShowErrorToast };
             return selector(state);
         }),
-        { getState: () => ({ showSuccessToast: mockShowSuccessToast, showErrorToast: mockShowErrorToast }) }
+        { getState: () => ({ showDoneToast: mockShowSuccessToast, showErrorToast: mockShowErrorToast }) }
     ),
 }));
 
@@ -107,7 +107,7 @@ describe('DeckBuilderImporter', () => {
         it('should render URL input', () => {
             render(<DeckBuilderImporter />);
             expect(screen.getByTestId('deck-url-input')).toBeDefined();
-            expect(screen.getByPlaceholderText('Paste Archidekt or Moxfield deck URL...')).toBeDefined();
+            expect(screen.getByPlaceholderText('Paste a list link…')).toBeDefined();
         });
 
         it('should render Import Deck button', () => {
@@ -198,6 +198,39 @@ describe('DeckBuilderImporter', () => {
             });
         });
 
+        it('imports the cards of the list in the sections the site keeps them in', async () => {
+            render(<DeckBuilderImporter />);
+            fireEvent.change(screen.getByTestId('deck-url-input'), { target: { value: ' https://moxfield.com/decks/abc123 ' } });
+            fireEvent.click(screen.getByRole('button', { name: /Import Deck/ }));
+
+            await waitFor(() => expect(mockOrchestratorProcess).toHaveBeenCalled());
+            const [[entries]] = mockOrchestratorProcess.mock.calls;
+            expect(entries.map(({ line: _line, ...entry }: { line: unknown }) => entry)).toEqual([
+                { name: 'Lightning Bolt', set: 'leb', number: '163', quantity: 4, category: 'Removal', isToken: false, sourcePreference: 'scryfall' },
+            ]);
+            expect(mockSetLoadingTask).toHaveBeenLastCalledWith(null);
+        });
+
+        it('keeps the link when the catalogue cannot be reached, and asks again only for what is missing', async () => {
+            mockOrchestratorProcess.mockImplementationOnce(async (list, options) => {
+                options.onUnreached(list, 'Could not reach the source. Check your connection.');
+                options.onComplete();
+            });
+            render(<DeckBuilderImporter />);
+            const input = screen.getByTestId('deck-url-input') as HTMLInputElement;
+            fireEvent.change(input, { target: { value: 'https://moxfield.com/decks/abc123' } });
+            fireEvent.click(screen.getByRole('button', { name: /Import Deck/ }));
+            expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the source. Check your connection. 4 cards are still to be fetched: press Import Deck to try again.');
+            expect(input.value).toBe('https://moxfield.com/decks/abc123');
+            const [[first]] = mockOrchestratorProcess.mock.calls;
+
+            mockOrchestratorProcess.mockImplementationOnce(async (_list, options) => { options.onComplete(); });
+            fireEvent.click(screen.getByRole('button', { name: /Import Deck/ }));
+            await waitFor(() => expect(input.value).toBe(''));
+            expect(mockOrchestratorProcess.mock.calls[1][0]).toEqual(first);
+            expect(screen.queryByRole('alert')).toBeNull();
+        });
+
         it('should clear URL after successful import', async () => {
             render(<DeckBuilderImporter />);
             const input = screen.getByTestId('deck-url-input') as HTMLInputElement;
@@ -226,8 +259,10 @@ describe('advanced scenarios', () => {
         fireEvent.click(button);
 
         await waitFor(() => {
-            expect(screen.getByText('Invalid Archidekt URL. Please paste a valid deck link.')).toBeDefined();
+            expect(screen.getByText('This is not a list link from Archidekt.')).toBeDefined();
         });
+        // Nothing is being fetched any more
+        expect(mockSetLoadingTask).toHaveBeenLastCalledWith(null);
     });
 
     it('should handle invalid Moxfield deck ID', async () => {
@@ -241,7 +276,7 @@ describe('advanced scenarios', () => {
         fireEvent.click(button);
 
         await waitFor(() => {
-            expect(screen.getByText('Invalid Moxfield URL. Please paste a valid deck link.')).toBeDefined();
+            expect(screen.getByText('This is not a list link from Moxfield.')).toBeDefined();
         });
     });
 

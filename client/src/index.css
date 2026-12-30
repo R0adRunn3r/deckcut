@@ -1,9 +1,53 @@
 @import "tailwindcss";
+@source ".flowbite-react/class-list.json";
 @source "../../.flowbite-react/class-list.json";
 @import "flowbite-react/plugin/tailwindcss";
 
 
 @source '../.flowbite-react/class-list.json';
+
+/* Deckcut brand palette: the coral of the logo.
+   The interface uses one accent hue. Tailwind's `blue-*` and Flowbite's `primary-*`
+   slots point at it, so buttons, links, focus rings and selection states follow the
+   brand everywhere, including inside Flowbite components. Green, red and yellow keep
+   their meaning (success, destructive, warning/favourite). */
+@theme static {
+  --color-brand-50: #fff4f0;
+  --color-brand-100: #ffe5dc;
+  --color-brand-200: #ffcdbd;
+  --color-brand-300: #ffa98f;
+  --color-brand-400: #f97c5b;
+  --color-brand-500: #f2542d;
+  --color-brand-600: #d4401c;
+  --color-brand-700: #b03316;
+  --color-brand-800: #8e2c17;
+  --color-brand-900: #752918;
+  --color-brand-950: #3f1108;
+
+  --color-blue-50: var(--color-brand-50);
+  --color-blue-100: var(--color-brand-100);
+  --color-blue-200: var(--color-brand-200);
+  --color-blue-300: var(--color-brand-300);
+  --color-blue-400: var(--color-brand-400);
+  --color-blue-500: var(--color-brand-500);
+  --color-blue-600: var(--color-brand-600);
+  --color-blue-700: var(--color-brand-700);
+  --color-blue-800: var(--color-brand-800);
+  --color-blue-900: var(--color-brand-900);
+  --color-blue-950: var(--color-brand-950);
+
+  --color-primary-50: var(--color-brand-50);
+  --color-primary-100: var(--color-brand-100);
+  --color-primary-200: var(--color-brand-200);
+  --color-primary-300: var(--color-brand-300);
+  --color-primary-400: var(--color-brand-400);
+  --color-primary-500: var(--color-brand-500);
+  --color-primary-600: var(--color-brand-600);
+  --color-primary-700: var(--color-brand-700);
+  --color-primary-800: var(--color-brand-800);
+  --color-primary-900: var(--color-brand-900);
+  --color-primary-950: var(--color-brand-950);
+}
 
 html,
 body,
@@ -185,8 +229,7 @@ button.no-active-translate:active {
   appearance: none;
   width: 32px;
   height: 16px;
-  background: #2563eb;
-  /* blue-600 */
+  background: var(--color-brand-600);
   border-radius: 9999px;
   cursor: pointer;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
@@ -195,7 +238,7 @@ button.no-active-translate:active {
 .zoom-slider::-moz-range-thumb {
   width: 32px;
   height: 16px;
-  background: #2563eb;
+  background: var(--color-brand-600);
   border-radius: 9999px;
   cursor: pointer;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);

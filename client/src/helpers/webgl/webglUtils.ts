@@ -1,4 +1,3 @@
-
 export function createShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
     const shader = gl.createShader(type);
     if (!shader) throw new Error("Failed to create shader");
@@ -65,21 +64,6 @@ export function createQuadBuffer(gl: WebGL2RenderingContext): WebGLBuffer {
     const buffer = gl.createBuffer();
     if (!buffer) throw new Error("Failed to create buffer");
 
-    // Full screen quad (-1 to 1)
-    // Note: To fix mirroring, we might need to adjust UVs or vertices.
-    // Standard quad: (-1,-1) -> (0,0), (1,1) -> (1,1)
-    // If image is mirrored, it means left is right.
-    // Let's check the vertex shader again.
-    // v_uv = a_position * 0.5 + 0.5;
-    // (-1) * 0.5 + 0.5 = 0. (Left)
-    // (1) * 0.5 + 0.5 = 1. (Right)
-    // This seems correct for non-mirrored.
-    // However, if the user says it's mirrored, maybe the source image is being drawn backwards?
-    // Or maybe the texture coordinates are flipped?
-    // Let's try flipping X in the quad vertices for UV calculation?
-    // Or just flip X in the vertex shader?
-    // Let's stick to standard quad and see if UNPACK_FLIP_Y fixes the "mirrored" perception (sometimes 180 rotation looks like mirror + flip).
-    // Flipping X coordinates of the quad to potentially fix mirroring.
     const vertices = new Float32Array([
         -1, -1,
         1, -1,

@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Multi-Card Drag and Drop', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky with image loading');
-        await page.goto('/');
+        await openApp(page);
 
         // Clear existing cards if any
         const cardCount = await page.locator('[data-dnd-sortable-item]').count();
@@ -20,7 +21,7 @@ test.describe('Multi-Card Drag and Drop', () => {
     test('should allow dragging multiple cards', async ({ page, browserName }) => {
         console.log(`[${browserName}] Starting multi-card drag test`);
 
-        // Force desktop viewport to ensure drag handles are visible
+        // Desktop viewport: the mouse drag sensor and the selection checkboxes are desktop controls
         await page.setViewportSize({ width: 1280, height: 800 });
 
         // Ensure manual sort is active
@@ -51,10 +52,8 @@ test.describe('Multi-Card Drag and Drop', () => {
         // Wait for processing to settle
         await page.waitForTimeout(1000);
 
-        // Wait for drag handles
-        const cardDragHandles = page.getByTitle('Drag');
-        await expect(cardDragHandles).toHaveCount(3, { timeout: 10000 });
-        console.log(`[${browserName}] Drag handles visible`);
+        // The whole card is the drag source
+        const cards = page.locator('[data-dnd-sortable-item]');
 
         // Select first two cards
         const selectButtons = page.getByTitle('Select card');
@@ -71,8 +70,8 @@ test.describe('Multi-Card Drag and Drop', () => {
         console.log(`[${browserName}] Selection visual confirmed`);
 
         // Drag first card to last position
-        const sourceHandle = cardDragHandles.nth(0);
-        const targetHandle = cardDragHandles.nth(2);
+        const sourceHandle = cards.nth(0);
+        const targetHandle = cards.nth(2);
 
         // Use a more robust drag approach
         await sourceHandle.hover();
@@ -81,7 +80,7 @@ test.describe('Multi-Card Drag and Drop', () => {
 
         const targetBound = await targetHandle.boundingBox();
         if (targetBound) {
-            await page.mouse.move(targetBound.x + targetBound.width / 2, targetBound.y + targetBound.height / 2);
+            await page.mouse.move(targetBound.x + targetBound.width / 2, targetBound.y + targetBound.height / 2, { steps: 10 });
             await page.waitForTimeout(200);
         }
 
@@ -89,7 +88,7 @@ test.describe('Multi-Card Drag and Drop', () => {
         console.log(`[${browserName}] Drag operation completed`);
 
         // Verify cards are still there
-        await expect(cardDragHandles).toHaveCount(3, { timeout: 5000 });
+        await expect(cards).toHaveCount(3, { timeout: 5000 });
         console.log(`[${browserName}] Test passed - all 3 cards still present`);
     });
 });

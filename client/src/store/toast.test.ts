@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { useToastStore } from "./toast";
+import { useToastStore, resetStorageFullToastForTests, STORAGE_FULL_MESSAGE, STORAGE_FULL_TOAST_KEY } from "./toast";
+import { reportStorageFull } from "@/helpers/storageQuota";
 import { useSettingsStore } from "./settings";
 
 // Mock settings store
@@ -36,6 +37,17 @@ describe("useToastStore", () => {
             expect(useToastStore.getState().toasts.length).toBe(1);
         });
 
+        it("should give toasts added in the same millisecond different IDs", () => {
+            const { addToast, removeToast } = useToastStore.getState();
+
+            const first = addToast({ type: "error", message: "First", dismissible: true });
+            const second = addToast({ type: "error", message: "Second", dismissible: true });
+
+            expect(second).not.toBe(first);
+            removeToast(first);
+            expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(["Second"]);
+        });
+
         it("should add toast with correct properties", () => {
             const { addToast } = useToastStore.getState();
 
@@ -59,6 +71,29 @@ describe("useToastStore", () => {
             addToast({ type: "success", message: "Success", dismissible: false });
 
             expect(useToastStore.getState().toasts.length).toBe(3);
+        });
+    });
+
+    describe("askFor", () => {
+        it("knows the games whose cards are being asked for, once for each that asks, until it is told", () => {
+            const { askFor } = useToastStore.getState();
+            const listDone = askFor(["a", "a", "b"]);
+            const linkDone = askFor(["a"]);
+            expect(useToastStore.getState().asking).toEqual(["a", "b", "a"]);
+            listDone();
+            expect(useToastStore.getState().asking).toEqual(["a"]);
+            // Told twice, it takes nothing from who still asks
+            listDone();
+            expect(useToastStore.getState().asking).toEqual(["a"]);
+            linkDone();
+            expect(useToastStore.getState().asking).toEqual([]);
+        });
+
+        it("is not a message: clearing the messages leaves it", () => {
+            const done = useToastStore.getState().askFor(["a"]);
+            useToastStore.getState().clearToasts();
+            expect(useToastStore.getState().asking).toEqual(["a"]);
+            done();
         });
     });
 
@@ -210,6 +245,14 @@ describe("useToastStore", () => {
         });
     });
 
+    describe("showDoneToast", () => {
+        it("says its own words, in place of an earlier one", () => {
+            useToastStore.getState().showSuccessToast("Lightning Bolt");
+            useToastStore.getState().showDoneToast("Imported 8 cards from shared deck");
+            expect(useToastStore.getState().toasts.map(({ type, message }) => [type, message])).toEqual([["success", "Imported 8 cards from shared deck"]]);
+        });
+    });
+
     describe("showSuccessToast", () => {
         it("should add success toast with card name", () => {
             const { showSuccessToast } = useToastStore.getState();
@@ -243,6 +286,75 @@ describe("useToastStore", () => {
             const toasts = useToastStore.getState().toasts;
             expect(toasts.length).toBe(1);
             expect(toasts[0].message).toBe("Added Dark Ritual");
+        });
+    });
+
+    describe("error toasts", () => {
+        it("close after 8 seconds unless held, and a few seconds after release", () => {
+            const { showErrorToast } = useToastStore.getState();
+            showErrorToast("Boom");
+            const id = useToastStore.getState().toasts[0].id;
+
+            useToastStore.getState().holdToast(id);
+            vi.advanceTimersByTime(60000);
+            expect(useToastStore.getState().toasts).toHaveLength(1);
+
+            useToastStore.getState().releaseToast(id);
+            vi.advanceTimersByTime(3999);
+            expect(useToastStore.getState().toasts).toHaveLength(1);
+            vi.advanceTimersByTime(1);
+            expect(useToastStore.getState().toasts).toHaveLength(0);
+        });
+
+        it("close after 8 seconds when nobody holds them", () => {
+            useToastStore.getState().showErrorToast("Boom");
+            vi.advanceTimersByTime(7999);
+            expect(useToastStore.getState().toasts).toHaveLength(1);
+            vi.advanceTimersByTime(1);
+            expect(useToastStore.getState().toasts).toHaveLength(0);
+        });
+    });
+
+    describe("storage full", () => {
+        beforeEach(() => {
+            resetStorageFullToastForTests();
+        });
+
+        it("shows one message, pointing to the storage settings, until it is closed", () => {
+            reportStorageFull();
+            reportStorageFull();
+            reportStorageFull();
+
+            const toasts = useToastStore.getState().toasts;
+            expect(toasts).toHaveLength(1);
+            expect(toasts[0]).toMatchObject({ type: "error", key: STORAGE_FULL_TOAST_KEY, dismissible: true });
+            expect(STORAGE_FULL_MESSAGE).toMatch(/storage is full/i);
+            expect(STORAGE_FULL_MESSAGE).toMatch(/Storage in the Application settings/);
+
+            // It does not close by itself
+            vi.advanceTimersByTime(10 * 60 * 1000);
+            expect(useToastStore.getState().toasts).toHaveLength(1);
+        });
+
+        it("stays quiet for a while after it is closed", () => {
+            reportStorageFull();
+            useToastStore.getState().removeToast(useToastStore.getState().toasts[0].id);
+
+            vi.advanceTimersByTime(60 * 1000);
+            reportStorageFull();
+            expect(useToastStore.getState().toasts).toHaveLength(0);
+
+            vi.advanceTimersByTime(2 * 60 * 1000);
+            reportStorageFull();
+            expect(useToastStore.getState().toasts).toHaveLength(1);
+        });
+
+        it("is not replaced by a later error toast", () => {
+            reportStorageFull();
+            useToastStore.getState().showErrorToast("Another error");
+
+            const messages = useToastStore.getState().toasts.map((t) => t.message);
+            expect(messages).toEqual([STORAGE_FULL_MESSAGE, "Another error"]);
         });
     });
 });

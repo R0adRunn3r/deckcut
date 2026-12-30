@@ -5,22 +5,13 @@ import { gzipSync, gunzipSync } from 'zlib';
 
 const router = Router();
 
-// TTL in milliseconds (30 days)
-const SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
-/**
- * Generate a random 8-character alphanumeric ID.
- * Uses crypto.randomBytes for secure random generation.
- */
 function generateShareId(): string {
-    // 6 bytes = 48 bits = 8 base64url characters
-    return randomBytes(6).toString('base64url');
+    return randomBytes(6).toString('base64url'); // 8 characters
 }
 
-/**
- * Generate a stable 8-character ID from projectId.
- * Same projectId always produces same share ID.
- */
+/** Deterministic, so sharing a project again keeps its link. */
 function projectIdToShareId(projectId: string): string {
     return createHash('sha256')
         .update(projectId)
@@ -28,10 +19,7 @@ function projectIdToShareId(projectId: string): string {
         .substring(0, 8);
 }
 
-/**
- * Clean up expired shares.
- * Called on router init and can be called periodically.
- */
+/** Returns the number of deleted shares. */
 export function cleanupExpiredShares(): number {
     const db = getDatabase();
     const now = Date.now();
@@ -43,11 +31,8 @@ export function cleanupExpiredShares(): number {
 }
 
 /**
- * POST /api/share
- * Create or update a share from JSON data.
- * If projectId is provided, uses stable ID (UPSERT). Otherwise generates random ID.
- * Request body: { data: object, projectId?: string }
- * Response: { id: string, expiresAt: number }
+ * Body: { data: object, projectId?: string }. Response: { id: string, expiresAt: number }.
+ * With a projectId the share is created or updated under a stable id, otherwise under a random one.
  */
 router.post('/', (req, res) => {
     try {
@@ -62,17 +47,14 @@ router.post('/', (req, res) => {
         const now = Date.now();
         const expiresAt = now + SHARE_TTL_MS;
 
-        // Serialize and compress
         const jsonStr = JSON.stringify(data);
         const compressed = gzipSync(Buffer.from(jsonStr, 'utf-8'));
 
         let id: string;
 
         if (projectId && typeof projectId === 'string') {
-            // Stable ID from projectId - use UPSERT
             id = projectIdToShareId(projectId);
 
-            // UPSERT: update if exists, insert if not
             const existing = db.prepare('SELECT id FROM shares WHERE id = ?').get(id);
             if (existing) {
                 db.prepare(
@@ -86,7 +68,6 @@ router.post('/', (req, res) => {
                 console.log(`[Share] Created share ${id} (${compressed.length} bytes)`);
             }
         } else {
-            // Random ID (legacy behavior)
             id = generateShareId();
             let attempts = 0;
             const checkStmt = db.prepare('SELECT id FROM shares WHERE id = ?');
@@ -117,11 +98,7 @@ router.post('/', (req, res) => {
     }
 });
 
-/**
- * GET /api/share/:id
- * Retrieve a share and refresh its TTL.
- * Response: { data: object, expiresAt: number }
- */
+/** Response: { data: object, expiresAt: number }. Each access extends the expiry. */
 router.get('/:id', (req, res) => {
     try {
         const { id } = req.params;
@@ -141,20 +118,16 @@ router.get('/:id', (req, res) => {
             return;
         }
 
-        // Check if expired
         const now = Date.now();
         if (row.expires_at < now) {
-            // Clean up this expired share
             db.prepare('DELETE FROM shares WHERE id = ?').run(id);
             res.status(404).json({ error: 'Share not found or expired' });
             return;
         }
 
-        // Refresh TTL (rolling expiration)
         const newExpiresAt = now + SHARE_TTL_MS;
         db.prepare('UPDATE shares SET expires_at = ? WHERE id = ?').run(newExpiresAt, id);
 
-        // Decompress and parse
         const decompressed = gunzipSync(row.data).toString('utf-8');
         const data = JSON.parse(decompressed);
 

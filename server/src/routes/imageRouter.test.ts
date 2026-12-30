@@ -26,6 +26,7 @@ vi.mock("fs", () => {
         utimes: vi.fn().mockResolvedValue(undefined),
         unlink: vi.fn().mockResolvedValue(undefined),
         writeFile: vi.fn().mockResolvedValue(undefined),
+        rename: vi.fn().mockResolvedValue(undefined),
     };
 
     const mocked = {
@@ -61,6 +62,7 @@ vi.mock("crypto", () => {
     };
     const mocked = {
         createHash: vi.fn(() => mockHash),
+        randomUUID: vi.fn(() => "fake-uuid"),
     };
     return { ...mocked, default: mocked };
 });

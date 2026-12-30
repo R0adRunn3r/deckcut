@@ -24,7 +24,6 @@ export function PageViewFloatingControls({ mobile, hasCards }: PageViewFloatingC
     const globalZoom = useSettingsStore((state) => state.zoom);
     const globalSetZoom = useSettingsStore((state) => state.setZoom);
 
-    // Hide floating controls when CardEditorModal is open
     const isCardEditorOpen = useCardEditorModalStore((state) => state.open);
 
     const [showMobileZoomControls, setShowMobileZoomControls] = useState(false);
@@ -49,13 +48,10 @@ export function PageViewFloatingControls({ mobile, hasCards }: PageViewFloatingC
         return () => window.removeEventListener("click", handler, true);
     }, [showMobileZoomControls]);
 
-
-    // Hide when no cards or when card editor modal is open
     if (!hasCards || isCardEditorOpen) return null;
 
     return (
         <>
-            {/* Floating Zoom Controls - Desktop Only */}
             {!mobile && (
                 <FloatingZoomPanel
                     zoom={globalZoom}
@@ -70,10 +66,10 @@ export function PageViewFloatingControls({ mobile, hasCards }: PageViewFloatingC
                 />
             )}
 
-            {/* Floating Undo/Redo Controls - Desktop Only */}
+            {/* Above the selection bar (z-40), which would cover the history menu */}
             {!mobile && (
                 <div
-                    className="fixed bottom-6 z-40"
+                    className="fixed bottom-6 z-50"
                     style={{
                         left: `${(isUploadPanelCollapsed ? 60 : uploadPanelWidth) + 20}px`
                     }}
@@ -82,7 +78,6 @@ export function PageViewFloatingControls({ mobile, hasCards }: PageViewFloatingC
                 </div>
             )}
 
-            {/* Mobile Zoom Controls */}
             {mobile && (
                 <div
                     ref={mobileZoomControlsRef}
@@ -102,7 +97,6 @@ export function PageViewFloatingControls({ mobile, hasCards }: PageViewFloatingC
                 </div>
             )}
 
-            {/* Mobile Undo/Redo Controls */}
             {mobile && (
                 <div className="fixed bottom-20 left-4 landscape:bottom-4 landscape:left-24 z-9999">
                     <UndoRedoControls />

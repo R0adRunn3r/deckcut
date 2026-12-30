@@ -61,6 +61,16 @@ describe("TabBar", () => {
         });
     });
 
+    it("cuts a name that does not fit with an ellipsis, and keeps the whole of it on hover and for assistive technology", () => {
+        const name = "Keeper of the Northern Lamp | Last of the Harbor Watch";
+        render(<TabBar tabs={[{ id: "front", label: name }, { id: "back", label: "Back" }]} activeTab="front" onTabChange={() => { }} />);
+        const tab = screen.getByRole("button", { name: `${name} Tab` });
+        expect(tab).toHaveAttribute("title", name);
+        // On the text's own box: on the button, a flex box, the text would be cut with nothing to say so
+        expect(screen.getByText(name)).not.toBe(tab);
+        expect(screen.getByText(name)).toHaveClass("truncate", "min-w-0");
+    });
+
     describe("tab selection", () => {
         it("should call onTabChange when clicking a tab", () => {
             const onTabChange = vi.fn();
@@ -188,7 +198,7 @@ describe("TabBar", () => {
                 />
             );
 
-            const activeTab = screen.getByText("Tab 1");
+            const activeTab = screen.getByRole("button", { name: "Tab 1 Tab" });
             expect(activeTab.className).toContain("border-blue-600");
             expect(activeTab.className).toContain("text-blue-600");
         });
@@ -208,7 +218,7 @@ describe("TabBar", () => {
                 />
             );
 
-            const inactiveTab = screen.getByText("Tab 2");
+            const inactiveTab = screen.getByRole("button", { name: "Tab 2 Tab" });
             expect(inactiveTab.className).toContain("border-transparent");
             expect(inactiveTab.className).toContain("text-gray-500");
         });

@@ -1,14 +1,12 @@
-/**
- * usePageGuides Hook
- * 
- * Manages page-level cut guide rendering for PixiJS virtual canvas.
- * Draws horizontal and vertical cut lines based on card positions.
- */
-
 import { useRef, useEffect } from 'react';
 import { Graphics, type Container, type Application } from 'pixi.js';
+import { outsideBoxes } from '../../helpers/clearAreas';
+import type { Rect } from '../../helpers/pdf/pageLayout';
 import type { CardWithGlobalLayout, PageLayoutInfo } from './PixiVirtualCanvas';
+import type { ClearFaces } from './useClearAreas';
 import { CONSTANTS } from "@/constants/commonConstants";
+import { cardSizeCssPx } from "@/helpers/cardSize";
+import { cardSizeOf, useSettingsStore } from "@/store/settings";
 
 interface UsePageGuidesProps {
     isReady: boolean;
@@ -19,11 +17,11 @@ interface UsePageGuidesProps {
     cutLineStyle: 'none' | 'full' | 'edges';
     guidePlacement?: 'inside' | 'outside' | 'center';
     guideWidth: number;
+    /** The lines stop at these cards, whose pictures would let them show through. */
+    clearFaces: ClearFaces;
 }
 
-/**
- * Hook to render page-level cut guides
- */
+/** Draws the cut lines that run across the page, along the trim edges of the cards. */
 export function usePageGuides({
     isReady,
     container,
@@ -33,8 +31,11 @@ export function usePageGuides({
     cutLineStyle,
     guidePlacement,
     guideWidth,
+    clearFaces,
 }: UsePageGuidesProps): void {
     const graphicsRef = useRef<Graphics | null>(null);
+    const cardWidthPx = useSettingsStore((s) => cardSizeCssPx(cardSizeOf(s)).width);
+    const cardHeightPx = useSettingsStore((s) => cardSizeCssPx(cardSizeOf(s)).height);
 
     useEffect(() => {
         if (!isReady || !container) return;
@@ -57,7 +58,23 @@ export function usePageGuides({
 
         const guideWidthPx = Math.max(0.1, guideWidth);
 
-        // Process cards page by page
+        const boxes: Rect[] = cards.flatMap((card) => {
+            const clear = clearFaces.get(card.card.uuid);
+            if (!clear) return [];
+            const more = (clear.bleedMm - card.bleedMm) * CONSTANTS.DISPLAY_MM_TO_PX;
+            return [{ x: card.globalX - more, y: card.globalY - more, w: card.width + 2 * more, h: card.height + 2 * more }];
+        });
+        const between: Rect[] = [];
+        const half = guideWidthPx / 2;
+        const drawVertical = (x: number, y0: number, y1: number) => {
+            if (boxes.length > 0) between.push({ x: x - half, y: y0, w: guideWidthPx, h: y1 - y0 });
+            else { g.moveTo(x, y0); g.lineTo(x, y1); }
+        };
+        const drawHorizontal = (y: number, x0: number, x1: number) => {
+            if (boxes.length > 0) between.push({ x: x0, y: y - half, w: x1 - x0, h: guideWidthPx });
+            else { g.moveTo(x0, y); g.lineTo(x1, y); }
+        };
+
         pages.forEach((page) => {
             const pageY = page.pageYOffset;
             const pageCards = cards.filter(c =>
@@ -66,54 +83,41 @@ export function usePageGuides({
 
             if (pageCards.length === 0) return;
 
-            // Build maps to track cut positions with direction for this page
+            // Cut position -> the card edge it belongs to, which decides the side of the placement offset
             const xCutsMap = new Map<number, 'left' | 'right' | 'both'>();
             const yCutsMap = new Map<number, 'top' | 'bottom' | 'both'>();
 
-            // Track grid start/end for edge-only mode
             let gridStartXPx = Infinity, gridEndXPx = 0;
             let gridStartYPx = Infinity, gridEndYPx = 0;
 
-            // Process each card to compute cut positions
             pageCards.forEach((card) => {
                 const bleedPx = card.bleedMm * CONSTANTS.DISPLAY_MM_TO_PX;
 
                 const leftCut = card.globalX + bleedPx;
-                const rightCut = card.globalX + bleedPx + CONSTANTS.CARD_WIDTH_PX;
+                const rightCut = card.globalX + bleedPx + cardWidthPx;
                 const topCut = card.globalY + bleedPx;
-                const bottomCut = card.globalY + bleedPx + CONSTANTS.CARD_HEIGHT_PX;
+                const bottomCut = card.globalY + bleedPx + cardHeightPx;
 
-                // Track grid bounds
                 gridStartXPx = Math.min(gridStartXPx, leftCut);
                 gridEndXPx = Math.max(gridEndXPx, rightCut);
                 gridStartYPx = Math.min(gridStartYPx, topCut);
                 gridEndYPx = Math.max(gridEndYPx, bottomCut);
 
-                // Add vertical cuts
-                xCutsMap.set(leftCut, xCutsMap.get(leftCut) === 'right' ? 'both' : 'left');
-                xCutsMap.set(rightCut, xCutsMap.get(rightCut) === 'left' ? 'both' : 'right');
+                xCutsMap.set(leftCut, (xCutsMap.get(leftCut) ?? 'left') === 'left' ? 'left' : 'both');
+                xCutsMap.set(rightCut, (xCutsMap.get(rightCut) ?? 'right') === 'right' ? 'right' : 'both');
 
-                // Add horizontal cuts
-                yCutsMap.set(topCut, yCutsMap.get(topCut) === 'bottom' ? 'both' : 'top');
-                yCutsMap.set(bottomCut, yCutsMap.get(bottomCut) === 'top' ? 'both' : 'bottom');
+                yCutsMap.set(topCut, (yCutsMap.get(topCut) ?? 'top') === 'top' ? 'top' : 'both');
+                yCutsMap.set(bottomCut, (yCutsMap.get(bottomCut) ?? 'bottom') === 'bottom' ? 'bottom' : 'both');
             });
 
-            // Draw vertical cut lines
             xCutsMap.forEach((type, x) => {
                 const drawLine = (offsetPx: number) => {
                     const lineX = x + offsetPx;
                     if (cutLineStyle === 'full') {
-                        g.moveTo(lineX, pageY);
-                        g.lineTo(lineX, pageY + page.pageHeightPx);
+                        drawVertical(lineX, pageY, pageY + page.pageHeightPx);
                     } else {
-                        if (gridStartYPx > pageY) {
-                            g.moveTo(lineX, pageY);
-                            g.lineTo(lineX, gridStartYPx);
-                        }
-                        if (gridEndYPx < pageY + page.pageHeightPx) {
-                            g.moveTo(lineX, gridEndYPx);
-                            g.lineTo(lineX, pageY + page.pageHeightPx);
-                        }
+                        if (gridStartYPx > pageY) drawVertical(lineX, pageY, gridStartYPx);
+                        if (gridEndYPx < pageY + page.pageHeightPx) drawVertical(lineX, gridEndYPx, pageY + page.pageHeightPx);
                     }
                 };
 
@@ -138,22 +142,14 @@ export function usePageGuides({
                 }
             });
 
-            // Draw horizontal cut lines
             yCutsMap.forEach((type, y) => {
                 const drawLine = (offsetPx: number) => {
                     const lineY = y + offsetPx;
                     if (cutLineStyle === 'full') {
-                        g.moveTo(0, lineY);
-                        g.lineTo(page.pageWidthPx, lineY);
+                        drawHorizontal(lineY, 0, page.pageWidthPx);
                     } else {
-                        if (gridStartXPx > 0) {
-                            g.moveTo(0, lineY);
-                            g.lineTo(gridStartXPx, lineY);
-                        }
-                        if (gridEndXPx < page.pageWidthPx) {
-                            g.moveTo(gridEndXPx, lineY);
-                            g.lineTo(page.pageWidthPx, lineY);
-                        }
+                        if (gridStartXPx > 0) drawHorizontal(lineY, 0, gridStartXPx);
+                        if (gridEndXPx < page.pageWidthPx) drawHorizontal(lineY, gridEndXPx, page.pageWidthPx);
                     }
                 };
 
@@ -179,15 +175,16 @@ export function usePageGuides({
             });
         });
 
-        // Stroke all the lines
-        g.stroke({ color: 0x000000, width: guideWidthPx });
+        if (boxes.length > 0) {
+            outsideBoxes(between, boxes).forEach(({ x, y, w, h }) => { g.rect(x, y, w, h); });
+            g.fill({ color: 0x000000 });
+        } else g.stroke({ color: 0x000000, width: guideWidthPx });
 
         if (app) {
             app.render();
         }
-    }, [isReady, container, app, pages, cards, cutLineStyle, guidePlacement, guideWidth]);
+    }, [isReady, container, app, pages, cards, cutLineStyle, guidePlacement, guideWidth, clearFaces, cardWidthPx, cardHeightPx]);
 
-    // Cleanup on unmount
     useEffect(() => {
         return () => {
             if (graphicsRef.current) {

@@ -122,6 +122,46 @@ describe("ImageProcessor", () => {
         // @ts-expect-error: Accessing private member for testing
         expect(instance.baseMaxWorkers).toBe(1);
     });
+    describe("video memory: fewer faces at a time when faces are large", () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const face = (uuid: string, w: number, h: number, dpi: number, bleed = 1): any =>
+            ({ uuid, url: "u", unit: "mm", apiBase: "", dpi, bleedEdgeWidth: bleed, cardWidthMm: w, cardHeightMm: h, cardCornerRadiusMm: 3 });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const state = (instance: ImageProcessor) => instance as any;
+        const queued = (instance: ImageProcessor) => state(instance).highPriorityQueue.length + state(instance).lowPriorityQueue.length;
+
+        it("prepares eight standard faces at once at 1200 DPI, as always", () => {
+            const instance = ImageProcessor.getInstance();
+            for (let i = 0; i < 8; i++) void instance.process(face(`s-${i}`, 63, 88, 1200)).catch(() => { });
+            expect(state(instance).activeTaskCount).toBe(8);
+            expect(queued(instance)).toBe(0);
+        });
+
+        it("prepares A5-size faces five at a time, the next one as each finishes", () => {
+            const instance = ImageProcessor.getInstance();
+            const done: string[] = [];
+            for (let i = 0; i < 8; i++) void instance.process(face(`a5-${i}`, 148, 210, 600)).then((r) => done.push(r.uuid), () => { });
+            // 17.7 million pixels each: five are 88.7 million, six would pass the budget
+            expect(state(instance).activeTaskCount).toBe(5);
+            expect(queued(instance)).toBe(3);
+            const workers = [...state(instance).allWorkers] as Array<{ onmessage: ((e: unknown) => void) | null }>;
+            expect(workers).toHaveLength(5);
+            workers[0].onmessage?.({ data: { uuid: "a5-0" } });
+            expect(state(instance).activeTaskCount).toBe(5);
+            expect(queued(instance)).toBe(2);
+            // No sixth worker was made for it
+            expect(state(instance).allWorkers.size).toBe(5);
+        });
+
+        it("still prepares a face on its own, however large, and lets small ones go with it", () => {
+            const instance = ImageProcessor.getInstance();
+            void instance.process(face("huge", 990, 990, 300)).catch(() => { });
+            void instance.process(face("huge-2", 990, 990, 300)).catch(() => { });
+            expect(state(instance).activeTaskCount).toBe(1);
+            expect(queued(instance)).toBe(1);
+        });
+    });
+
     it("should prioritize HIGH priority tasks", async () => {
         const instance = ImageProcessor.getInstance();
 

@@ -1,12 +1,17 @@
 import { create } from 'zustand';
 import { db, type UserPreferences } from '../db';
-import { useSettingsStore } from './settings';
+import { useSettingsStore, usualPageSettings, withoutOldSourcePreference } from './settings';
 
 interface UserPreferencesState {
     preferences: UserPreferences | null;
     isLoading: boolean;
 
     load: () => Promise<void>;
+    /**
+     * Call after another store writes lastProjectId to the database: preference saves write the whole
+     * record and would otherwise restore the old id.
+     */
+    rememberLastProjectId: (projectId: string) => void;
     saveCurrentAsDefaults: () => Promise<void>;
     resetToBuiltIn: () => Promise<void>;
     toggleFavoriteMpcSource: (source: string) => Promise<void>;
@@ -15,22 +20,12 @@ interface UserPreferencesState {
     setFavoriteMpcSort: (sort: 'name' | 'dpi' | 'source' | null) => Promise<void>;
     setFavoriteMpcGroupBySource: (enabled: boolean) => Promise<void>;
 
-    // Generic TCG Actions (Phase 1: TCG Module Architecture)
     toggleFavoriteTcgSet: (tcg: string, set: string) => Promise<void>;
     setFavoriteTcgSort: (tcg: string, sort: 'name' | 'released' | null) => Promise<void>;
     setFavoriteTcgGroupBySet: (tcg: string, enabled: boolean) => Promise<void>;
     setFavoriteTcgSearchMode: (tcg: string, mode: 'cards' | 'prints' | null) => Promise<void>;
-
-    // Legacy Scryfall Actions (deprecated getters, wire to generic actions)
-    toggleFavoriteScryfallSet: (set: string) => Promise<void>;
-    setFavoriteScryfallSort: (sort: 'name' | 'released' | null) => Promise<void>;
-    setFavoriteScryfallGroupBySet: (enabled: boolean) => Promise<void>;
-    setFavoriteScryfallSearchMode: (mode: 'cards' | 'prints' | null) => Promise<void>;
-
-    // Legacy Pokémon Actions (deprecated getters, wire to generic actions)
-    toggleFavoritePokemonSet: (set: string) => Promise<void>;
-    setFavoritePokemonSort: (sort: 'name' | 'released' | null) => Promise<void>;
-    setFavoritePokemonGroupBySet: (enabled: boolean) => Promise<void>;
+    /** The default for projects that choose no source */
+    setTcgPictureSource: (tcg: string, source: string) => Promise<void>;
 
     setUploadLibrarySort: (sort: 'name' | 'date' | 'type' | null) => Promise<void>;
     setUploadLibrarySortDirection: (dir: 'asc' | 'desc') => Promise<void>;
@@ -43,7 +38,6 @@ interface UserPreferencesState {
     setFavoriteCardbackSort: (sort: 'name' | 'source' | 'origin' | 'dpi' | null) => Promise<void>;
     setFavoriteCardbackGroupBy: (enabled: boolean) => Promise<void>;
 
-    // UI State Actions
     setSettingsPanelState: (state: { order: string[], collapsed: Record<string, boolean> }) => Promise<void>;
     setSettingsPanelWidth: (width: number) => Promise<void>;
     setIsSettingsPanelCollapsed: (collapsed: boolean) => Promise<void>;
@@ -52,6 +46,25 @@ interface UserPreferencesState {
     setCardEditorSectionCollapsed: (collapsed: Record<string, boolean>) => Promise<void>;
     setCardEditorSectionOrder: (order: string[]) => Promise<void>;
     setFilterSectionCollapsed: (collapsed: Record<string, boolean>) => Promise<void>;
+    /** Removes the panel's "New" mark */
+    markTwoSidedPanelSeen: () => Promise<void>;
+    /** "Print without setting up": the panel shows the back options instead of the setup card */
+    setTwoSidedSetupSkipped: (skipped: boolean) => Promise<void>;
+}
+
+export const DEFAULT_SETTINGS_PANEL_ORDER = ['projects', 'layout', 'bleed', 'card', 'guides', 'darken', 'filterSort', 'twoSided', 'export', 'application'];
+
+/** Adds Two-Sided Printing, right above Export, to a stored order that lacks it. */
+export function withNewPanels(order: string[]): string[] {
+    if (order.includes('twoSided')) return order;
+    const next = [...order];
+    const at = next.indexOf('export');
+    if (at !== -1) next.splice(at, 0, 'twoSided');
+    else {
+        const app = next.indexOf('application');
+        next.splice(app === -1 ? next.length : app, 0, 'twoSided');
+    }
+    return next;
 }
 type PrefsGetter = () => UserPreferencesState;
 type PrefsSetter = (state: Partial<UserPreferencesState>) => void;
@@ -59,7 +72,6 @@ type ArrayPreferenceKey = Exclude<{
     [K in keyof UserPreferences]: UserPreferences[K] extends string[] | undefined ? K : never;
 }[keyof UserPreferences], undefined>;
 
-// Helper to get active TCG preferences with defaults
 export function getTcgPrefs(prefs: UserPreferences | null, tcgId: string) {
     return prefs?.tcgPreferences?.[tcgId] ?? {};
 }
@@ -95,15 +107,18 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
     load: async () => {
         set({ isLoading: true });
         try {
-            let prefs = await db.userPreferences.get('default');
+            // One readwrite transaction: StrictMode runs load() twice at once, and a separate get + add would race on the insert
+            const prefs = await db.transaction('rw', db.userPreferences, db.projects, async () => {
+                const existing = await db.userPreferences.get('default');
+                if (existing) return existing;
 
-            if (!prefs) {
-                // Initialize with built-in defaults if none exist
                 const builtInDefaults = useSettingsStore.getState();
-                // Filter out function properties
+                // Drops the functions
                 const settingsData = JSON.parse(JSON.stringify(builtInDefaults));
+                // New browser: the usual paper of the user's region
+                if (await db.projects.count() === 0) Object.assign(settingsData, usualPageSettings());
 
-                prefs = {
+                const created: UserPreferences = {
                     id: 'default',
                     settings: settingsData,
                     favoriteCardbacks: [],
@@ -120,13 +135,13 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
                         pokemon: { favoriteSets: [], favoriteSort: null, favoriteGroupBySet: false }
                     }
                 };
-                await db.userPreferences.add(prefs);
-            }
+                await db.userPreferences.add(created);
+                return created;
+            });
 
-            // Ensure new fields exist on old records
             if (!prefs.tcgPreferences) {
                 prefs.tcgPreferences = {};
-                // Migrate legacy flat fields to scoped structure
+                // Legacy flat fields
                 prefs.tcgPreferences['mtg'] = {
                     favoriteSets: prefs.favoriteScryfallSets ?? [],
                     favoriteSort: prefs.favoriteScryfallSort ?? null,
@@ -144,7 +159,6 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
             if (!prefs.favoriteCardbackOrigins) prefs.favoriteCardbackOrigins = [];
             if (!prefs.favoriteCardbackSources) prefs.favoriteCardbackSources = [];
 
-            // Migration: customXXX -> uploadLibraryXXX
             /* eslint-disable @typescript-eslint/no-explicit-any */
             if ((prefs as any).customUploadSort) {
                 (prefs as any).uploadLibrarySort = (prefs as any).customUploadSort;
@@ -156,8 +170,7 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
             }
             /* eslint-enable @typescript-eslint/no-explicit-any */
 
-            // Ensure UI fields exist
-            const defaultOrder = ['projects', 'layout', 'bleed', 'card', 'guides', 'darken', 'filterSort', 'export', 'application'];
+            const defaultOrder = DEFAULT_SETTINGS_PANEL_ORDER;
 
             if (!prefs.settingsPanelState) {
                 prefs.settingsPanelState = {
@@ -168,17 +181,14 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
                 if (!prefs.settingsPanelState.collapsed) {
                     prefs.settingsPanelState.collapsed = {};
                 }
-                // Repair/Migrate old or bad IDs (e.g. "Application" -> "application")
-                // If any ID in the order is not in our known list, or if the list is just the old human-readable ones, reset proper IDs
+                // Orders saved by older versions hold display names ("Application") instead of ids
                 const validIds = new Set(defaultOrder);
                 const hasInvalidIds = prefs.settingsPanelState.order.some(id => !validIds.has(id));
 
                 if (hasInvalidIds) {
-                    // Try to map old names if possible, otherwise just append/reset
                     const newOrder: string[] = [];
                     const seen = new Set<string>();
 
-                    // Helper to add if valid
                     const safeAdd = (id: string) => {
                         if (validIds.has(id) && !seen.has(id)) {
                             newOrder.push(id);
@@ -190,7 +200,6 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
                         if (validIds.has(oldId)) {
                             safeAdd(oldId);
                         } else {
-                            // Map known legacy names
                             if (oldId === 'Application') safeAdd('application');
                             if (oldId === 'Layout') safeAdd('layout');
                             if (oldId === 'Bleed & Guides') { safeAdd('bleed'); safeAdd('guides'); }
@@ -199,19 +208,16 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
                         }
                     }
 
-                    // Add any missing default sections (like 'projects' or 'filterSort' if not present)
                     for (const defId of defaultOrder) {
                         safeAdd(defId);
                     }
 
-                    // FORCE 'projects' to be first
                     const projectsIndex = newOrder.indexOf('projects');
                     if (projectsIndex > -1) {
                         newOrder.splice(projectsIndex, 1);
                         newOrder.unshift('projects');
                     }
 
-                    // FORCE 'application' to be last
                     const appIndex = newOrder.indexOf('application');
                     if (appIndex > -1) {
                         newOrder.splice(appIndex, 1);
@@ -220,16 +226,17 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
 
                     prefs.settingsPanelState.order = newOrder;
                 }
+                prefs.settingsPanelState.order = withNewPanels(prefs.settingsPanelState.order);
             }
 
             if (prefs.settingsPanelWidth === undefined) prefs.settingsPanelWidth = 320;
             if (prefs.isSettingsPanelCollapsed === undefined) prefs.isSettingsPanelCollapsed = false;
             if (prefs.isUploadPanelCollapsed === undefined) prefs.isUploadPanelCollapsed = false;
             if (prefs.uploadPanelWidth === undefined) prefs.uploadPanelWidth = 320;
-            // Section IDs must match SECTION_CONFIG keys in CardEditorModal
+            // Must match the SECTION_CONFIG keys in CardEditorModal
             const defaultEditorSectionOrder = ['basic', 'enhance', 'darkPixels', 'holographic', 'colorReplace', 'gamma', 'colorEffects', 'borderEffects'];
             if (!prefs.cardEditorSectionCollapsed) prefs.cardEditorSectionCollapsed = {};
-            // Migrate legacy section order (old human-readable names -> new technical IDs)
+            // Older versions stored display names
             if (!prefs.cardEditorSectionOrder || prefs.cardEditorSectionOrder.some(id => !defaultEditorSectionOrder.includes(id))) {
                 prefs.cardEditorSectionOrder = defaultEditorSectionOrder;
             }
@@ -243,17 +250,24 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
         }
     },
 
+    rememberLastProjectId: (projectId: string) => {
+        const prefs = get().preferences;
+        if (!prefs || prefs.lastProjectId === projectId) return;
+        set({ preferences: { ...prefs, lastProjectId: projectId } });
+    },
+
     saveCurrentAsDefaults: async () => {
         const currentSettings = useSettingsStore.getState();
-        // Filter out function properties by serializing
-        const { hasHydrated: _hasHydrated, ...settingsToSave } = currentSettings;
-        const cleanSettings = JSON.parse(JSON.stringify(settingsToSave));
+        // Left out of the defaults: the printer profile, since new projects use the default one for their paper, and the
+        // picture sources, which would override the ones last used on this device (tcgPreferences) in every new project
+        const { hasHydrated: _hasHydrated, twoSidedProfileId: _profileId, twoSidedProfileCopy: _profileCopy, pictureSourceByGame: _sources, ...settingsToSave } = currentSettings;
+        const cleanSettings = JSON.parse(JSON.stringify(withoutOldSourcePreference(settingsToSave)));
 
         const currentPrefs = get().preferences;
 
         const newPrefs: UserPreferences = {
-            ...(currentPrefs || {}), // Preserve existing prefs (UI state, favorites, etc.)
-            id: 'default', // Ensure ID is default
+            ...(currentPrefs || {}),
+            id: 'default',
             settings: cleanSettings,
             favoriteCardbacks: currentPrefs?.favoriteCardbacks || [],
             favoriteMpcSources: currentPrefs?.favoriteMpcSources || [],
@@ -277,10 +291,8 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
     },
 
     resetToBuiltIn: async () => {
-        // Reset settings store to built-in defaults
         useSettingsStore.getState().resetSettings();
 
-        // Save these as the new user defaults
         await get().saveCurrentAsDefaults();
     },
 
@@ -296,8 +308,12 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
     setCardEditorSectionCollapsed: async (collapsed: Record<string, boolean>) => updatePreference('cardEditorSectionCollapsed', collapsed, get, set),
     setCardEditorSectionOrder: async (order: string[]) => updatePreference('cardEditorSectionOrder', order, get, set),
     setFilterSectionCollapsed: async (collapsed: Record<string, boolean>) => updatePreference('filterSectionCollapsed', collapsed, get, set),
+    markTwoSidedPanelSeen: async () => {
+        if (get().preferences?.twoSidedPanelSeen) return;
+        await updatePreference('twoSidedPanelSeen', true, get, set);
+    },
+    setTwoSidedSetupSkipped: async (skipped: boolean) => updatePreference('twoSidedSetupSkipped', skipped, get, set),
 
-    // Generic TCG Actions
     toggleFavoriteTcgSet: async (tcg: string, setKey: string) => {
         const prefs = get().preferences;
         if (!prefs) return;
@@ -371,14 +387,22 @@ export const useUserPreferencesStore = create<UserPreferencesState>((set, get) =
         set({ preferences: newPrefs });
     },
 
-    // Legacy TCG Actions (wrappers)
-    toggleFavoriteScryfallSet: async (setKey: string) => get().toggleFavoriteTcgSet('mtg', setKey),
-    setFavoriteScryfallSort: async (sort: 'name' | 'released' | null) => get().setFavoriteTcgSort('mtg', sort),
-    setFavoriteScryfallGroupBySet: async (enabled: boolean) => get().setFavoriteTcgGroupBySet('mtg', enabled),
-    setFavoriteScryfallSearchMode: async (mode: 'cards' | 'prints' | null) => get().setFavoriteTcgSearchMode('mtg', mode),
-    toggleFavoritePokemonSet: async (setKey: string) => get().toggleFavoriteTcgSet('pokemon', setKey),
-    setFavoritePokemonSort: async (sort: 'name' | 'released' | null) => get().setFavoriteTcgSort('pokemon', sort),
-    setFavoritePokemonGroupBySet: async (enabled: boolean) => get().setFavoriteTcgGroupBySet('pokemon', enabled),
+    setTcgPictureSource: async (tcg: string, source: string) => {
+        const prefs = get().preferences;
+        if (!prefs) return;
+        const current = getTcgPrefs(prefs, tcg);
+        if (current.pictureSource === source) return;
+        const newPrefs: UserPreferences = {
+            ...prefs,
+            tcgPreferences: {
+                ...(prefs.tcgPreferences || {}),
+                [tcg]: { ...current, pictureSource: source }
+            }
+        };
+        await db.userPreferences.put(newPrefs);
+        set({ preferences: newPrefs });
+    },
+
 
     setFavoriteMpcGroupBySource: async (enabled: boolean) => updatePreference('favoriteMpcGroupBySource', enabled, get, set),
     setUploadLibrarySort: async (sort: 'name' | 'date' | 'type' | null) => updatePreference('uploadLibrarySort', sort, get, set),

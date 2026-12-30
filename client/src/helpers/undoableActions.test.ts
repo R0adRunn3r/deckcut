@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
     undoableReorderCards,
     undoableReorderMultipleCards,
-    undoableDeleteCard,
     undoableAddCards,
     undoableDuplicateCard,
 } from "./undoableActions";
@@ -90,9 +89,7 @@ vi.mock("@/store/settings", () => ({
 
 // Mock cardbackLibrary
 vi.mock("./cardbackLibrary", () => ({
-    BUILTIN_CARDBACKS: [
-        { id: "__builtin_mtg__", name: "MTG", hasBuiltInBleed: true },
-    ],
+    builtinCardbackFor: vi.fn(async (id: string) => ({ id, name: "MTG", hasBuiltInBleed: true })),
 }));
 
 describe("undoableActions", () => {
@@ -167,24 +164,6 @@ describe("undoableActions", () => {
             expect(typeof pushedAction.redo).toBe("function");
         });
     });
-    describe("undoableDeleteCard", () => {
-        it("should push an undo action for deleting a card", async () => {
-            vi.mocked(db.cards.get).mockResolvedValueOnce({
-                uuid: "card-1",
-                name: "Delete Me",
-                imageId: "img-1",
-            } as unknown as CardOption);
-
-            await undoableDeleteCard("card-1");
-            expect(mockPushAction).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    type: "DELETE_CARD",
-                    description: expect.stringContaining('Delete "'),
-                })
-            );
-        });
-    });
-
     describe("undoableAddCards", () => {
         it("should push an undo action for adding cards", async () => {
             const cardsToAdd = [{ name: "New Card", lang: "en", isUserUpload: false }];

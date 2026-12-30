@@ -19,7 +19,7 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
     const [{ y }, api] = useSpring(() => ({ y: 0 }));
 
     const TRIGGER_THRESHOLD = 180;
-    const CANCEL_THRESHOLD = 140; // Hysteresis: stay ready until pulled back below this
+    const CANCEL_THRESHOLD = 140; // hysteresis: ready until pulled back below this
     const RESISTANCE = 0.5;
 
     const bind = useDrag(
@@ -29,19 +29,18 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
                 return memo;
             }
 
-            // Disable for mouse events (desktop UX)
-            // Check both pointerType (for pointer events) and type (fallback for touch/mouse events)
+            // Touch only; mouse events have no pointerType
             const isMouse = (event as PointerEvent).pointerType === 'mouse' || event.type.startsWith('mouse');
             if (isMouse) return;
 
-            // Check for multi-touch (pinch) to prevent conflict with zoom
+            // A pinch zooms
             // @ts-expect-error - touches property exists on TouchEvent
             if (event.touches && event.touches.length > 1) {
                 cancel();
                 return memo;
             }
 
-            // Check for Shift key (DevTools pinch emulation)
+            // Shift is how DevTools emulates a pinch
             if (event.shiftKey) {
                 cancel();
                 return memo;
@@ -49,21 +48,18 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
 
             if (loading) return;
 
-            // Check scroll position of the element itself
             const element = currentTarget as HTMLElement;
 
-            // Capture initial scroll position at the start of the gesture
+            // memo: the scroll position when the gesture started
             if (first) {
                 memo = element.scrollTop;
-                // Check if scrollbar is present (content larger than container)
-                // Use a small epsilon to account for sub-pixel rendering differences
+                // 1 px of tolerance for sub-pixel sizes
                 setHasScrollbar(element.scrollHeight > element.clientHeight + 1);
             }
 
-            // Calculate effective pull distance (subtracting the distance used to scroll to top)
+            // The pull counts from the top: without the distance spent scrolling there
             const effectiveY = my - memo;
 
-            // If gesture is canceled, reset everything
             if (canceled) {
                 setReady(false);
                 setIsPulling(false);
@@ -71,32 +67,26 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
                 return memo;
             }
 
-            // Only engage if we are at the top and have pulled enough to overcome initial scroll
             if (element.scrollTop <= 0 && effectiveY > 0) {
                 if (down) {
                     setIsPulling(true);
 
-                    // Update ready state with hysteresis
                     if (effectiveY > TRIGGER_THRESHOLD && !ready) setReady(true);
                     if (effectiveY < CANCEL_THRESHOLD && ready) setReady(false);
 
-                    // Resistance effect
                     api.start({ y: Math.min(effectiveY * RESISTANCE, 150), immediate: true });
                 } else {
                     setIsPulling(false);
                     if (ready) {
-                        // Trigger refresh
                         setLoading(true);
-                        api.start({ y: 60 }); // Keep loader visible
+                        api.start({ y: 60 }); // keeps the loader visible
                         window.location.reload();
                     } else {
-                        // Reset
                         setReady(false);
                         api.start({ y: 0 });
                     }
                 }
             } else {
-                // Not at top or not pulled enough, ensure reset
                 setIsPulling(false);
                 if (ready) setReady(false);
                 api.start({ y: 0 });
@@ -106,38 +96,33 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
         },
         {
             axis: "y",
-            // target: window, // Removed to fix scroll blocking
             eventOptions: { passive: false },
             from: () => [0, y.get()],
             filterTaps: true,
-            pointer: { touch: true }, // Ensure touch events are handled
+            pointer: { touch: true },
         }
     );
 
     const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
         if (onScroll) onScroll(e);
 
-        // If we are scrolled down, ensure the refresh mechanism is reset
         if (e.currentTarget.scrollTop > 0) {
             if (ready) setReady(false);
             if (y.get() > 0) api.start({ y: 0 });
         }
     };
 
-    // Haptic feedback when ready state changes
     useEffect(() => {
         if (ready && navigator.vibrate) {
             try {
                 navigator.vibrate(50);
             } catch {
-                // Ignore errors if vibration is blocked
+                // Vibration is blocked
             }
         }
     }, [ready]);
 
-    // Determine if we should force hiding scrollbars
-    // 1. Explicitly requested via prop (Settings panel)
-    // 2. OR: Content is short (no scrollbar normally), so we want to preventing one appearing during pull
+    // Short content has no scrollbar: none must appear during the pull
     const shouldHideScrollbars = isPulling || loading
         ? (hideScrollbars || !hasScrollbar)
         : false;
@@ -153,7 +138,7 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
         >
             <animated.div
                 style={{
-                    y: y.to(val => val / 2 + 40), // Center in the gap (40 is half of h-20/80px, +val/2 centers it)
+                    y: y.to(val => val / 2 + 40), // centred in the gap: 40 is half of its own height (h-20)
                     opacity: y.to(val => Math.min(val / 60, 1))
                 }}
                 className="absolute top-0 left-0 w-full flex flex-col justify-center -mt-20 h-20 items-center pointer-events-none z-0"
@@ -164,14 +149,14 @@ export const PullToRefresh = forwardRef<HTMLDivElement, Props>(({ children, clas
                     className="w-8 h-8 object-contain mb-2"
                     style={{
                         transform: y.to(val => {
-                            const rotation = Math.min(val * 3, 360); // Full rotation at y=120 (well before trigger)
-                            const scale = 1 + Math.min(val / 90, 1) * 0.05; // Grow by 5% max
+                            const rotation = Math.min(val * 3, 360);
+                            const scale = 1 + Math.min(val / 90, 1) * 0.05;
                             return `rotate(${rotation}deg) scale(${scale})`;
                         }),
                         opacity: y.to(val => Math.min(val / 60, 1))
                     }}
                 />
-                <span className={`text-xs font-medium transition-all duration-200 ${ready ? 'text-green-500 font-bold scale-110' : 'text-gray-500 dark:text-gray-400'}`}>
+                <span className={`text-xs font-medium transition-all duration-200 ${ready ? 'text-green-500 font-bold scale-110' : 'text-gray-500 dark:text-gray-300'}`}>
                     {ready ? "Release to Refresh" : "Pull to Refresh"}
                 </span>
             </animated.div>

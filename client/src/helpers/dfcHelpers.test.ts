@@ -6,9 +6,8 @@ import {
     computeTabLabels,
     getCurrentCardFace,
     filterPrintsByFace,
-    type PrintInfo,
 } from './dfcHelpers';
-import type { ScryfallCard } from '../../../shared/types';
+import type { ScryfallCard, PrintInfo } from '../../../shared/types';
 
 describe('DFC Helpers', () => {
     describe('isDfc', () => {

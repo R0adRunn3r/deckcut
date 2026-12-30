@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -36,13 +37,13 @@ test.describe('Performance Regression Tests', () => {
             }
         });
 
-        await page.goto('/');
+        await openApp(page);
 
         // Helper function to get card count from IndexedDB
         const getCardCount = async () => {
             return await page.evaluate(async () => {
                 return new Promise<number>((resolve) => {
-                    const request = indexedDB.open('ProxxiedDB');
+                    const request = indexedDB.open('DeckcutDB');
                     request.onsuccess = () => {
                         const db = request.result;
                         const stores = Array.from(db.objectStoreNames);
@@ -81,8 +82,10 @@ test.describe('Performance Regression Tests', () => {
         const finalCount = await getCardCount();
         console.log(`[${browserName}] Import complete: ${finalCount - initialCount} cards imported`);
 
-        // Wait for network to settle
-        await page.waitForLoadState('networkidle', { timeout: 30000 });
+        // Wait until the cards on screen have their pictures: a card shows a loading spinner until then.
+        // (The page never reaches Playwright's "networkidle": requests for the app's worker modules
+        // are never reported finished.)
+        await expect(page.locator('[data-dnd-sortable-item] .animate-spin')).toHaveCount(0, { timeout: 30000 });
 
         // Verify: No unexpected API requests during import (excluding mocked MPC image requests)
         const unexpectedRequests = apiRequests.filter(url => !url.includes('/api/stream/cards'));
@@ -110,45 +113,42 @@ test.describe('Performance Regression Tests', () => {
             }
         });
 
-        await page.goto('/');
+        await openApp(page);
 
         // Upload a smaller set for zoom test (faster)
         const fileInput = page.locator('input#import-mpc-xml');
         await fileInput.setInputFiles(path.join(__dirname, '../fixtures/mpc-cards.xml'));
 
         // Wait for cards to render
-        const cardDragHandles = page.getByTitle('Drag');
-        await expect(cardDragHandles).toHaveCount(2, { timeout: 10000 });
+        const cards = page.locator('[data-dnd-sortable-item]');
+        await expect(cards).toHaveCount(2, { timeout: 10000 });
 
-        // Wait for initial processing to complete by waiting for network to be idle
-        // This ensures all prints/image requests from card loading are done
-        await page.waitForLoadState('networkidle', { timeout: 15000 });
-
-        // Small additional buffer to ensure reactive updates have settled
-        await page.waitForTimeout(500);
+        // Wait for initial processing to complete: both cards have their pictures once their
+        // loading spinners are gone, so the image requests from card loading are done
+        await expect(page.locator('[data-dnd-sortable-item] .animate-spin')).toHaveCount(0, { timeout: 15000 });
 
         console.log(`API requests before clearing: ${apiRequests.length}`);
         apiRequests.forEach(url => console.log(`  - ${url}`));
         apiRequests.length = 0;
 
-        // Change zoom multiple times
-        const zoomSlider = page.locator('.zoom-slider');
-        await expect(zoomSlider).toBeVisible();
+        // Change zoom multiple times, with the keyboard shortcuts (Ctrl+Minus, Ctrl+Plus and
+        // Ctrl+0 step by 0.1 and reset); the zoom readout shows the result
+        const zoomReadout = (value: string) => page.getByText(value, { exact: true }).first();
+        await expect(zoomReadout('1.0x')).toBeVisible();
 
-        // Zoom out (approx 0.5x)
-        // Slider 0-50 maps to 0.1-1.0
-        // 0.5x -> ((0.5 - 0.1) / 0.9) * 50 = 22.22 -> 22
-        await zoomSlider.fill('22');
+        // Zoom out (0.5x)
+        for (let i = 0; i < 5; i++) await page.keyboard.press('Control+Minus');
+        await expect(zoomReadout('0.5x')).toBeVisible();
         await page.waitForTimeout(1000);
 
-        // Zoom in (approx 1.5x)
-        // Slider 50-100 maps to 1.0-5.0
-        // 1.5x -> 50 + ((1.5 - 1.0) / 4.0) * 50 = 56.25 -> 56
-        await zoomSlider.fill('56');
+        // Zoom in (1.5x)
+        for (let i = 0; i < 10; i++) await page.keyboard.press('Control+Equal');
+        await expect(zoomReadout('1.5x')).toBeVisible();
         await page.waitForTimeout(1000);
 
         // Reset to 1.0x
-        await zoomSlider.fill('50');
+        await page.keyboard.press('Control+Digit0');
+        await expect(zoomReadout('1.0x')).toBeVisible();
         await page.waitForTimeout(1000);
 
         const requestsAfterZoom = apiRequests.length;
@@ -167,55 +167,55 @@ test.describe('Performance Regression Tests', () => {
         test.skip(browserName === 'webkit', 'WebKit is too slow for this test');
         test.slow(); // Mark as slow - triples timeout for resource-intensive parallel execution
 
+        // Requests the app makes at every start whatever the cards: the server check and the
+        // cardback library sync, which starts a few seconds in (twice under React's development mode)
+        const startUp = ['/api/health', '/api/mpcfill/cardbacks'];
         const apiRequests: string[] = [];
+        const imageRequests: string[] = [];
         page.on('request', request => {
-            if (request.url().includes('/api/') && !request.url().includes('/api/cards/images/mpc')) {
-                apiRequests.push(request.url());
+            const url = request.url();
+            if (url.includes('/api/cards/images/mpc')) {
+                imageRequests.push(url);
+            } else if (url.includes('/api/') && !startUp.some((path) => url.includes(path))) {
+                apiRequests.push(url);
             }
         });
 
-        await page.goto('/');
+        await openApp(page);
 
         // Upload cards
         const fileInput = page.locator('input#import-mpc-xml');
         await fileInput.setInputFiles(path.join(__dirname, '../fixtures/mpc-cards.xml'));
 
-        // Wait for cards to render
-        const cardDragHandles = page.getByTitle('Drag');
-        await expect(cardDragHandles).toHaveCount(2, { timeout: 10000 });
+        // Wait for cards to render, with their pictures (a card shows a loading spinner until then)
+        const cards = page.locator('[data-dnd-sortable-item]');
+        const loading = page.locator('[data-dnd-sortable-item] .animate-spin');
+        await expect(cards).toHaveCount(2, { timeout: 10000 });
+        await expect(loading).toHaveCount(0, { timeout: 60000 });
+        expect(imageRequests.length).toBeGreaterThan(0);
 
-        // Wait for VISIBLE card overlays to appear
-        await expect(async () => {
-            const visibleCards = page.locator('[data-dnd-sortable-item]:visible');
-            const count = await visibleCards.count();
-            expect(count).toBeGreaterThan(0);
-        }).toPass({ timeout: 60000 });
-
-        const initialRequestCount = apiRequests.length;
-        console.log(`Initial requests before reload: ${initialRequestCount}`);
+        console.log(`Initial requests before reload: ${apiRequests.length}, pictures: ${imageRequests.length}`);
 
         // Clear and reload page
         apiRequests.length = 0;
+        imageRequests.length = 0;
         await page.reload();
 
-        // Wait for cards to reappear
-        await expect(cardDragHandles).toHaveCount(2, { timeout: 10000 });
-
-        // Wait for VISIBLE card overlays (should be instant from cache)
-        await expect(async () => {
-            const visibleCards = page.locator('[data-dnd-sortable-item]:visible');
-            const count = await visibleCards.count();
-            expect(count).toBeGreaterThan(0);
-        }).toPass({ timeout: 60000 });
+        // Wait for cards to reappear with their pictures (should be instant from cache)
+        await expect(cards).toHaveCount(2, { timeout: 10000 });
+        await expect(cards.first()).toBeVisible({ timeout: 60000 });
+        await expect(loading).toHaveCount(0, { timeout: 60000 });
 
         // Wait for any potential requests
         await page.waitForTimeout(1000);
 
-        const requestsAfterReload = apiRequests.length;
-        console.log(`API requests after reload: ${requestsAfterReload}`);
+        console.log(`API requests after reload: ${apiRequests.length}, pictures: ${imageRequests.length}`);
+        apiRequests.forEach(url => console.log(`  - ${url}`));
 
-        // Should be ZERO or very few (blobs cached in IndexedDB)
-        expect(requestsAfterReload).toBeLessThanOrEqual(2); // Allow minimal fallback
+        // No picture is fetched again: the blobs are cached in IndexedDB
+        expect(imageRequests).toEqual([]);
+        // Should be ZERO or very few
+        expect(apiRequests.length).toBeLessThanOrEqual(2); // Allow minimal fallback
     });
 
     test('should not trigger cascading re-renders after processing completes', async ({ page, browserName }) => {
@@ -239,15 +239,15 @@ test.describe('Performance Regression Tests', () => {
             }
         });
 
-        await page.goto('/');
+        await openApp(page);
 
         // Upload cards
         const fileInput = page.locator('input#import-mpc-xml');
         await fileInput.setInputFiles(path.join(__dirname, '../fixtures/mpc-cards.xml'));
 
         // Wait for cards to render
-        const cardDragHandles = page.getByTitle('Drag');
-        await expect(cardDragHandles).toHaveCount(2, { timeout: 10000 });
+        const cards = page.locator('[data-dnd-sortable-item]');
+        await expect(cards).toHaveCount(2, { timeout: 10000 });
 
         // Wait for VISIBLE card overlays to appear
         await expect(async () => {

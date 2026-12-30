@@ -6,8 +6,7 @@ import { debugLog } from "../utils/debug.js";
 const MPC_AUTOFILL_BASE = "https://mpcfill.com";
 
 const mpcAutofillRouter = express.Router();
-// Search settings - API requires sourceSettings
-// Base settings without fuzzySearch (will be set per-request)
+// The API requires sourceSettings: every source has to be enabled by its numeric id
 const getSearchSettings = (fuzzySearch: boolean = true) => ({
     searchTypeSettings: {
         filterCardbacks: false,
@@ -33,7 +32,7 @@ interface MpcBatchSearchRequest {
 }
 
 interface MpcIdsRequest {
-    query: string | null; // Allow null/empty for browse-all (MPC auto-load)
+    query: string | null; // null or empty asks for all cards
     cardType?: "CARD" | "CARDBACK" | "TOKEN";
     fuzzySearch?: boolean;
 }
@@ -61,7 +60,7 @@ interface CardsResponse {
     }>;
 }
 
-// Standardize DPI to match the buckets used across the frontend
+// Same buckets as the client
 function bucketDpi(dpi: number): number {
     if (dpi >= 1150) return 1200;
     if (dpi >= 750) return 800;
@@ -69,7 +68,6 @@ function bucketDpi(dpi: number): number {
     return 300;
 }
 
-// Helper to fetch cards in batches with retry on 5xx errors
 async function fetchCardsData(identifiers: string[]): Promise<Record<string, MpcCard>> {
     const BATCH_SIZE = 1000;
     const MAX_RETRIES = 3;
@@ -79,7 +77,6 @@ async function fetchCardsData(identifiers: string[]): Promise<Record<string, Mpc
         const batch = identifiers.slice(i, i + BATCH_SIZE);
         let lastError: Error | null = null;
 
-        // Retry with exponential backoff for 5xx errors
         for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
             try {
                 const cardsResponse = await axios.post<CardsResponse>(
@@ -107,13 +104,12 @@ async function fetchCardsData(identifiers: string[]): Promise<Record<string, Mpc
                         };
                     }
                 });
-                break; // Success - exit retry loop
+                break;
             } catch (err: unknown) {
                 lastError = err instanceof Error ? err : new Error(String(err));
                 const axiosError = err as { response?: { status?: number } };
                 const status = axiosError?.response?.status || 0;
 
-                // Only retry on 5xx server errors
                 if (status >= 500 && attempt < MAX_RETRIES) {
                     const delay = Math.pow(2, attempt) * 1000; // 1s, 2s, 4s
                     console.warn(`[MPC] 5xx error (${status}), retrying in ${delay}ms...`);
@@ -137,7 +133,6 @@ async function getPrebuiltCardbacks() {
     }
 
     try {
-        // Use the dedicated /2/cardbacks/ endpoint which correctly retrieves all cardback IDs
         const searchResponse = await axios.post<{ cardbacks: string[] }>(
             `${MPC_AUTOFILL_BASE}/2/cardbacks/`,
             {
@@ -164,12 +159,9 @@ async function getPrebuiltCardbacks() {
     }
 }
 
-// Background prebuild on startup
+// Fills the cache at startup
 getPrebuiltCardbacks().catch(console.error);
 
-/**
- * Endpoint to get the prebuilt list of all cardbacks.
- */
 mpcAutofillRouter.get("/cardbacks", async (_req: Request, res: Response) => {
     try {
         const cardMap = await getPrebuiltCardbacks();
@@ -181,25 +173,12 @@ mpcAutofillRouter.get("/cardbacks", async (_req: Request, res: Response) => {
     }
 });
 
-/**
- * Combined search endpoint that:
- * 1. Calls MPC Autofill /2/editorSearch/ to get identifiers
- * 2. Calls /2/cards/ to get full card data
- * 3. Returns combined results
- */
-/**
- * Endpoint to get only card identifiers for a query.
- * Supports "browse all" if query is empty/null.
- */
+/** Returns only card identifiers; /details gives the cards. */
 mpcAutofillRouter.post("/ids", async (req: Request<unknown, unknown, MpcIdsRequest>, res: Response) => {
     const { query, cardType = "CARD", fuzzySearch = true } = req.body;
 
     try {
-        // If query is null/empty, we interpret this as "browse all"
-        // MPC Autofill API accepts empty string for browse all in some contexts, 
-        // but often it's better to search for a space or common character if true browse isn't supported.
-        // However, /2/editorSearch with an empty query often returns nothing.
-        // For cardbacks, we might need a generic query like " " or "." if true browse fails.
+        // MPC Autofill often returns nothing for an empty query
         const normalizedQuery = (query || "").toLowerCase().trim();
 
         debugLog(`[MPC Autofill] ID search for "${normalizedQuery}" type=${cardType} fuzzy=${fuzzySearch}`);
@@ -220,15 +199,13 @@ mpcAutofillRouter.post("/ids", async (req: Request<unknown, unknown, MpcIdsReque
         const identifiers: string[] = [];
 
         if (results) {
-            // Check for normalized match
             if (results[normalizedQuery]?.[cardType]) {
                 identifiers.push(...results[normalizedQuery][cardType]);
             } else {
-                // Return whatever matches the cardType
+                // The API may key the results by its own form of the query
                 for (const value of Object.values(results)) {
                     if (value[cardType]) {
                         identifiers.push(...value[cardType]);
-                        // We only take the first set of matches for single query
                         break;
                     }
                 }
@@ -243,9 +220,6 @@ mpcAutofillRouter.post("/ids", async (req: Request<unknown, unknown, MpcIdsReque
     }
 });
 
-/**
- * Endpoint to fetch full card details for a batch of identifiers.
- */
 mpcAutofillRouter.post("/details", async (req: Request<unknown, unknown, MpcDetailsRequest>, res: Response) => {
     const { cardIdentifiers } = req.body;
 
@@ -263,9 +237,6 @@ mpcAutofillRouter.post("/details", async (req: Request<unknown, unknown, MpcDeta
     }
 });
 
-/**
- * Batch search endpoint
- */
 mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, MpcBatchSearchRequest>, res: Response) => {
     const { queries, cardType = "CARD" } = req.body;
 
@@ -277,7 +248,6 @@ mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, Mp
         const finalResults: Record<string, MpcCard[]> = {};
         const uncachedQueries: string[] = [];
 
-        // Check server cache first for each query (batch always uses fuzzy=true)
         for (const q of queries) {
             const cacheKey = `${q.toLowerCase().trim()}:fuzzy`;
             const cached = getCachedMpcSearch(cacheKey, cardType);
@@ -299,12 +269,11 @@ mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, Mp
 
         debugLog(`[MPC Autofill] Batch fetching ${uncachedQueries.length} uncached queries, type: ${cardType}`);
 
-        // Step 1: Search for card identifiers (only uncached queries)
         const searchResponse = await axios.post<EditorSearchResponse>(
             `${MPC_AUTOFILL_BASE}/2/editorSearch/`,
             {
                 queries: uncachedQueries.map(q => ({ query: q.toLowerCase(), cardType })),
-                searchSettings: getSearchSettings(true), // Always fuzzy for batch imports
+                searchSettings: getSearchSettings(true), // Batch search is always fuzzy, as in its cache keys
             },
             {
                 headers: { "Content-Type": "application/json" },
@@ -312,7 +281,6 @@ mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, Mp
             }
         );
 
-        // Map queries to identifiers
         const queryToIds: Record<string, string[]> = {};
         const allIdentifiers = new Set<string>();
 
@@ -325,14 +293,13 @@ mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, Mp
             const qLower = q.toLowerCase();
             const ids: string[] = [];
 
-            // Try match in results
             const match = resultsLower[qLower];
             if (match && match[cardType]) {
                 ids.push(...match[cardType]);
             }
 
             if (ids.length > 0) {
-                queryToIds[q] = ids; // Use original query as key
+                queryToIds[q] = ids;
                 ids.forEach(id => allIdentifiers.add(id));
             }
         });
@@ -343,17 +310,14 @@ mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, Mp
             return res.json({ results: finalResults });
         }
 
-        // Step 2: Fetch full card data
         const cardMap = await fetchCardsData(Array.from(allIdentifiers));
 
-        // Step 3: Construct response mapping query -> cards and cache results
         Object.entries(queryToIds).forEach(([query, ids]) => {
             const cards = ids
                 .map(id => cardMap[id])
                 .filter((c): c is MpcCard => c !== undefined);
             finalResults[query] = cards;
 
-            // Cache the results for this query
             if (cards.length > 0) {
                 const cacheKey = `${query.toLowerCase().trim()}:fuzzy`;
                 cacheMpcSearch(cacheKey, cardType, cards);
@@ -363,7 +327,6 @@ mpcAutofillRouter.post("/batch-search", async (req: Request<unknown, unknown, Mp
         return res.json({ results: finalResults });
 
     } catch (err: unknown) {
-        // Enhanced error logging for axios errors
         if (axios.isAxiosError(err)) {
             console.error("[MPC Autofill] Batch Search error:", {
                 status: err.response?.status,

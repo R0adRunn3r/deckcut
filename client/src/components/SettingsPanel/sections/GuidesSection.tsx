@@ -30,24 +30,20 @@ export function GuidesSection() {
     const bleedEdgeWidth = useSettingsStore((state) => state.bleedEdgeWidth);
     const cardSpacingMm = useSettingsStore((state) => state.cardSpacingMm);
 
-    // Local state for color picker - sync with store for live preview
     const [localColor, setLocalColor] = useState(guideColor);
 
-    // Sync local state when store changes externally (e.g., undo/redo)
+    // The store can change elsewhere (undo and redo)
     useEffect(() => {
         setLocalColor(guideColor);
     }, [guideColor]);
 
-    // Max guide width is limited by the space between cards so they don't overlap
-    // Space between cut lines = Spacing + 2 * Bleed (if bleed enabled)
-    // Max width per guide (growing outward) = (Spacing + 2 * Bleed) / 2 = Spacing/2 + Bleed
+    // Outside guides of neighbouring cards must not overlap: each has half the space between the cut lines,
+    // which is the spacing plus two bleeds
     const availableSpace = bleedEdge ? (cardSpacingMm / 2 + bleedEdgeWidth) : (cardSpacingMm / 2);
     const maxGuideWidth = Math.floor(availableSpace * CONSTANTS.DISPLAY_MM_TO_PX);
 
-    // Check if there's enough space for outside guides (need at least guideWidth space)
     const canUseOutside = maxGuideWidth >= guideWidth && maxGuideWidth > 0;
 
-    // Enforce inside placement when there's not enough space
     useEffect(() => {
         if (!canUseOutside && guidePlacement === 'outside') {
             setGuidePlacement('inside');
@@ -60,7 +56,6 @@ export function GuidesSection() {
         { min: 0, max: maxGuideWidth }
     );
 
-    // Check if using corner styles (not full rect)
     const isCornerStyle = perCardGuideStyle.includes('corner');
     return (
         <div className="space-y-4">
@@ -69,11 +64,11 @@ export function GuidesSection() {
                 value={localColor}
                 onChange={(color) => {
                     setLocalColor(color);
-                    // Live preview without undo tracking
+                    // Straight to the store: a preview is not an undo step
                     useSettingsStore.setState({ guideColor: color });
                 }}
                 onChangeEnd={(color, previousColor) => {
-                    // Record undo action for the complete change
+                    // Back to the colour before the preview, so that the whole change is one undo step
                     useSettingsStore.setState({ guideColor: previousColor });
                     setGuideColor(color);
                 }}
@@ -99,12 +94,11 @@ export function GuidesSection() {
                     <AutoTooltip content="Controls which side of the cut line the guides appear on. Outside places strokes in the bleed area, Inside places them within the card content, Center straddles the cut line." />
                 </div>
                 <div className="grid grid-cols-4 gap-2">
-                    {/* Outside icon - L corners clearly OUTSIDE the card */}
                     <button
                         onClick={() => setGuidePlacement('outside')}
                         disabled={!canUseOutside}
                         className={`aspect-square h-10 p-1 rounded transition-colors flex items-center justify-center ${guidePlacement === 'outside'
-                            ? 'bg-blue-100 dark:bg-blue-600'
+                            ? 'bg-white dark:bg-gray-600 ring-2 ring-blue-500'
                             : canUseOutside
                                 ? 'bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600'
                                 : 'bg-gray-100 dark:bg-gray-700 opacity-50 cursor-not-allowed'
@@ -112,47 +106,39 @@ export function GuidesSection() {
                         title="Outside - stroke in bleed area"
                     >
                         <svg width="30" height="40" viewBox="0 0 32 40" className="mx-auto">
-                            {/* Card at (2,2) with 28x36 - same as card cut guide icons */}
                             <rect x="2" y="2" width="28" height="36" className="fill-gray-300 dark:fill-gray-500" />
-                            {/* Guide stroke clearly outside - at viewBox edges */}
                             <path d="M0,8 L0,0 L8,0" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M32,8 L32,0 L24,0" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M0,32 L0,40 L8,40" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M32,32 L32,40 L24,40" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
                     </button>
-                    {/* Center icon - L corners exactly ON the card edge */}
                     <button
                         onClick={() => setGuidePlacement('center')}
                         className={`aspect-square h-10 p-1 rounded transition-colors flex items-center justify-center ${guidePlacement === 'center'
-                            ? 'bg-blue-100 dark:bg-blue-600'
+                            ? 'bg-white dark:bg-gray-600 ring-2 ring-blue-500'
                             : 'bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600'
                             }`}
                         title="Center - stroke straddles cut line"
                     >
                         <svg width="30" height="40" viewBox="0 0 32 40" className="mx-auto">
-                            {/* Card at (2,2) with 28x36 - same as card cut guide icons */}
                             <rect x="2" y="2" width="28" height="36" className="fill-gray-300 dark:fill-gray-500" />
-                            {/* Guide stroke on card edge - vertex at card corners */}
                             <path d="M2,10 L2,2 L10,2" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M30,10 L30,2 L22,2" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M2,30 L2,38 L10,38" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M30,30 L30,38 L22,38" fill="none" stroke={localColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
                     </button>
-                    {/* Inside icon - L corners clearly INSIDE the card */}
                     <button
                         onClick={() => setGuidePlacement('inside')}
                         className={`aspect-square h-10 p-1 rounded transition-colors flex items-center justify-center ${guidePlacement === 'inside'
-                            ? 'bg-blue-100 dark:bg-blue-600'
+                            ? 'bg-white dark:bg-gray-600 ring-2 ring-blue-500'
                             : 'bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600'
                             }`}
                         title="Inside - stroke within card content"
                     >
                         <svg width="30" height="40" viewBox="0 0 32 40" className="mx-auto">
-                            {/* Card at (2,2) with 28x36 - same as card cut guide icons */}
                             <rect x="2" y="2" width="28" height="36" className="fill-gray-300 dark:fill-gray-500" />
-                            {/* Guide stroke inside - offset +2 from card cut guide paths */}
                             <path d="M6,6 L6,12 M6,6 L12,6" fill="none" stroke={localColor} strokeWidth="2" />
                             <path d="M26,6 L26,12 M26,6 L20,6" fill="none" stroke={localColor} strokeWidth="2" />
                             <path d="M6,34 L6,28 M6,34 L12,34" fill="none" stroke={localColor} strokeWidth="2" />
@@ -167,7 +153,6 @@ export function GuidesSection() {
                     <Label htmlFor="perCardGuideStyle">Card Cut Guides</Label>
                 </div>
 
-                {/* Toggle-based guide style selector */}
                 {perCardGuideStyle === 'none' && cutLineStyle === 'none' ? (
                     <Button
                         fullSized
@@ -175,16 +160,14 @@ export function GuidesSection() {
                             setPerCardGuideStyle('corners');
                             setCutLineStyle('full');
                         }}
-                        className="bg-gray-500 dark:bg-gray-600 text-white hover:bg-gray-600 dark:hover:bg-gray-500 border-0"
+                        className="border-0 bg-gray-300 text-gray-900 hover:bg-gray-400 dark:bg-gray-600 dark:text-white dark:hover:bg-gray-500"
                     >
                         Enable Cut Guides
                     </Button>
                 ) : (
                     <div className="space-y-2">
-                        {/* Quick Presets - 2 rows: Square (top), Rounded (bottom) */}
                         <div className="grid grid-cols-4 gap-2 pb-2 border-b border-gray-200 dark:border-gray-600">
                             {([
-                                // Row 1: Square variants
                                 {
                                     style: 'corners', title: 'Square Corners - Solid', paths: [
                                         { d: 'M4,4 L4,10 M4,4 L10,4' },
@@ -203,7 +186,6 @@ export function GuidesSection() {
                                 },
                                 { style: 'solid-squared-rect', title: 'Square Full - Solid', rect: { x: 4, y: 4, w: 20, h: 28 } },
                                 { style: 'dashed-squared-rect', title: 'Square Full - Dashed', rect: { x: 4, y: 4, w: 20, h: 28, dash: '4,3' } },
-                                // Row 2: Rounded variants
                                 {
                                     style: 'rounded-corners', title: 'Rounded Corners - Solid', paths: [
                                         { d: 'M4,12 Q4,4 12,4' },
@@ -232,7 +214,7 @@ export function GuidesSection() {
                                     key={config.style}
                                     onClick={() => setPerCardGuideStyle(config.style)}
                                     className={`p-1 rounded transition-colors ${perCardGuideStyle === config.style
-                                        ? 'bg-blue-100 dark:bg-blue-600'
+                                        ? 'bg-white dark:bg-gray-600 ring-2 ring-blue-500'
                                         : 'bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600'
                                         }`}
                                     title={config.title}
@@ -250,8 +232,7 @@ export function GuidesSection() {
                             ))}
                         </div>
 
-                        {/* Coverage: Corners / Full */}
-                        <div className="flex rounded-lg overflow-hidden border border-gray-300 dark:border-gray-600">
+                        <div className="flex rounded-lg bg-gray-200 dark:bg-gray-600 p-0.5">
                             <button
                                 onClick={() => {
                                     const isRound = perCardGuideStyle.includes('rounded');
@@ -262,9 +243,9 @@ export function GuidesSection() {
                                         setPerCardGuideStyle(isDashed ? 'dashed-corners' : 'corners');
                                     }
                                 }}
-                                className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${perCardGuideStyle.includes('corner')
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                                className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${perCardGuideStyle.includes('corner')
+                                    ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                     }`}
                             >
                                 Corners
@@ -279,17 +260,16 @@ export function GuidesSection() {
                                         setPerCardGuideStyle(isDashed ? 'dashed-squared-rect' : 'solid-squared-rect');
                                     }
                                 }}
-                                className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${perCardGuideStyle.includes('rect')
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                                className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${perCardGuideStyle.includes('rect')
+                                    ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                     }`}
                             >
                                 Full
                             </button>
                         </div>
 
-                        {/* Line Style: Solid / Dashed */}
-                        <div className="flex rounded-lg overflow-hidden border border-gray-300 dark:border-gray-600">
+                        <div className="flex rounded-lg bg-gray-200 dark:bg-gray-600 p-0.5">
                             <button
                                 onClick={() => {
                                     const isRound = perCardGuideStyle.includes('rounded');
@@ -300,9 +280,9 @@ export function GuidesSection() {
                                         setPerCardGuideStyle(isRound ? 'solid-rounded-rect' : 'solid-squared-rect');
                                     }
                                 }}
-                                className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${!perCardGuideStyle.includes('dashed')
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                                className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${!perCardGuideStyle.includes('dashed')
+                                    ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                     }`}
                             >
                                 Solid
@@ -317,17 +297,16 @@ export function GuidesSection() {
                                         setPerCardGuideStyle(isRound ? 'dashed-rounded-rect' : 'dashed-squared-rect');
                                     }
                                 }}
-                                className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${perCardGuideStyle.includes('dashed')
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                                className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${perCardGuideStyle.includes('dashed')
+                                    ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                     }`}
                             >
                                 Dashed
                             </button>
                         </div>
 
-                        {/* Shape: Square / Round */}
-                        <div className="flex rounded-lg overflow-hidden border border-gray-300 dark:border-gray-600">
+                        <div className="flex rounded-lg bg-gray-200 dark:bg-gray-600 p-0.5">
                             <button
                                 onClick={() => {
                                     const isDashed = perCardGuideStyle.includes('dashed');
@@ -338,9 +317,9 @@ export function GuidesSection() {
                                         setPerCardGuideStyle(isDashed ? 'dashed-squared-rect' : 'solid-squared-rect');
                                     }
                                 }}
-                                className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${!perCardGuideStyle.includes('rounded')
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                                className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${!perCardGuideStyle.includes('rounded')
+                                    ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                     }`}
                             >
                                 Square
@@ -355,16 +334,15 @@ export function GuidesSection() {
                                         setPerCardGuideStyle(isDashed ? 'dashed-rounded-rect' : 'solid-rounded-rect');
                                     }
                                 }}
-                                className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${perCardGuideStyle.includes('rounded')
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                                className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${perCardGuideStyle.includes('rounded')
+                                    ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                     }`}
                             >
                                 Round
                             </button>
                         </div>
 
-                        {/* Guide Length slider - only for corner styles */}
                         {isCornerStyle && (
                             <div className="my-5">
                                 <div className="mb-1 flex items-center gap-2">
@@ -384,14 +362,13 @@ export function GuidesSection() {
                             </div>
                         )}
 
-                        {/* Disable button */}
                         <Button
                             fullSized
                             onClick={() => {
                                 setPerCardGuideStyle('none');
                                 setCutLineStyle('none');
                             }}
-                            className="bg-gray-500 dark:bg-gray-600 text-white hover:bg-gray-600 dark:hover:bg-gray-500 border-0"
+                            className="border-0 bg-gray-300 text-gray-900 hover:bg-gray-400 dark:bg-gray-600 dark:text-white dark:hover:bg-gray-500"
                         >
                             Disable Cut Guides
                         </Button>
@@ -418,18 +395,16 @@ export function GuidesSection() {
                 </Select>
             </div>
 
-            {/* Silhouette Registration Marks */}
             <div>
                 <div className="mb-2 flex items-center gap-2">
                     <Label htmlFor="registrationMarks">Silhouette Registration Marks</Label>
-                    <AutoTooltip content="Adds registration marks for Silhouette Cameo print & cut. 3-point uses marks in 3 corners, 4-point adds a mark in the bottom-right for better accuracy on distorted prints." />
+                    <AutoTooltip content="Adds registration marks for Silhouette Cameo print & cut. 3-point uses marks in 3 corners, 4-point adds one in the fourth corner for better accuracy on distorted prints." />
                 </div>
                 <div className="grid grid-cols-3 gap-2">
-                    {/* None option */}
                     <button
                         onClick={() => setRegistrationMarks('none')}
                         className={`p-2 rounded-lg border transition-colors flex flex-col items-center gap-1 ${registrationMarks === 'none'
-                            ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-600'
+                            ? 'bg-white dark:bg-gray-600 border-blue-500 ring-1 ring-blue-500'
                             : 'bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'
                             }`}
                     >
@@ -440,34 +415,31 @@ export function GuidesSection() {
                             <rect x="10" y="26" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                             <rect x="22" y="26" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                         </svg>
-                        <span className={`text-xs font-medium ${registrationMarks === 'none' ? 'text-blue-700 dark:text-blue-300' : 'text-gray-600 dark:text-gray-400'}`}>
+                        <span className={`text-xs font-medium ${registrationMarks === 'none' ? 'text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400'}`}>
                             None
                         </span>
                     </button>
 
-                    {/* 3-point option */}
                     <button
                         onClick={() => setRegistrationMarks('3')}
                         className={`p-2 rounded-lg border transition-colors flex flex-col items-center gap-1 ${registrationMarks === '3'
-                            ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-600'
+                            ? 'bg-white dark:bg-gray-600 border-blue-500 ring-1 ring-blue-500'
                             : 'bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'
                             }`}
                     >
                         <div className="h-[42px] flex items-center justify-center">
                             {registrationMarksPortrait ? (
-                                /* Portrait: tall page, dot top-left, L's at top-right and bottom-left */
                                 <svg width="32" height="42" viewBox="0 0 40 52" className="flex-shrink-0">
                                     <rect x="4" y="4" width="32" height="44" fill="white" stroke="#ccc" strokeWidth="1" />
-                                    <rect x="6" y="6" width="4" height="4" fill="black" />
-                                    <path d="M34,6 L34,10 M34,6 L30,6" stroke="black" strokeWidth="1.5" fill="none" />
-                                    <path d="M6,46 L6,42 M6,46 L10,46" stroke="black" strokeWidth="1.5" fill="none" />
+                                    <rect x="6" y="42" width="4" height="4" fill="black" />
+                                    <path d="M6,6 L6,10 M6,6 L10,6" stroke="black" strokeWidth="1.5" fill="none" />
+                                    <path d="M34,46 L34,42 M34,46 L30,46" stroke="black" strokeWidth="1.5" fill="none" />
                                     <rect x="10" y="12" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                                     <rect x="22" y="12" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                                     <rect x="10" y="26" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                                     <rect x="22" y="26" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                                 </svg>
                             ) : (
-                                /* Landscape: wide page, dot top-left, L's at top-right and bottom-left */
                                 <svg width="42" height="32" viewBox="0 0 52 40" className="flex-shrink-0">
                                     <rect x="4" y="4" width="44" height="32" fill="white" stroke="#ccc" strokeWidth="1" />
                                     <rect x="6" y="6" width="4" height="4" fill="black" />
@@ -480,22 +452,20 @@ export function GuidesSection() {
                                 </svg>
                             )}
                         </div>
-                        <span className={`text-xs font-medium ${registrationMarks === '3' ? 'text-blue-700 dark:text-blue-300' : 'text-gray-600 dark:text-gray-400'}`}>
+                        <span className={`text-xs font-medium ${registrationMarks === '3' ? 'text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400'}`}>
                             3-Point
                         </span>
                     </button>
 
-                    {/* 4-point option */}
                     <button
                         onClick={() => setRegistrationMarks('4')}
                         className={`p-2 rounded-lg border transition-colors flex flex-col items-center gap-1 ${registrationMarks === '4'
-                            ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-600'
+                            ? 'bg-white dark:bg-gray-600 border-blue-500 ring-1 ring-blue-500'
                             : 'bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'
                             }`}
                     >
                         <div className="h-[42px] flex items-center justify-center">
                             {registrationMarksPortrait ? (
-                                /* Portrait: tall page, all 4 corners are L-shapes */
                                 <svg width="32" height="42" viewBox="0 0 40 52" className="flex-shrink-0">
                                     <rect x="4" y="4" width="32" height="44" fill="white" stroke="#ccc" strokeWidth="1" />
                                     <path d="M6,6 L6,10 M6,6 L10,6" stroke="black" strokeWidth="1.5" fill="none" />
@@ -508,7 +478,6 @@ export function GuidesSection() {
                                     <rect x="22" y="26" width="8" height="11" fill="#e5e7eb" rx="0.5" />
                                 </svg>
                             ) : (
-                                /* Landscape: wide page, all 4 corners are L-shapes */
                                 <svg width="42" height="32" viewBox="0 0 52 40" className="flex-shrink-0">
                                     <rect x="4" y="4" width="44" height="32" fill="white" stroke="#ccc" strokeWidth="1" />
                                     <path d="M6,6 L6,10 M6,6 L10,6" stroke="black" strokeWidth="1.5" fill="none" />
@@ -522,28 +491,27 @@ export function GuidesSection() {
                                 </svg>
                             )}
                         </div>
-                        <span className={`text-xs font-medium ${registrationMarks === '4' ? 'text-blue-700 dark:text-blue-300' : 'text-gray-600 dark:text-gray-400'}`}>
+                        <span className={`text-xs font-medium ${registrationMarks === '4' ? 'text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400'}`}>
                             4-Point
                         </span>
                     </button>
                 </div>
-                {/* Portrait/Landscape toggle - only show when marks are enabled */}
                 {registrationMarks !== 'none' && (
-                    <div className="mt-2 flex rounded-lg overflow-hidden border border-gray-300 dark:border-gray-600">
+                    <div className="mt-2 flex rounded-lg bg-gray-200 dark:bg-gray-600 p-0.5">
                         <button
                             onClick={() => setRegistrationMarksPortrait(false)}
-                            className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${!registrationMarksPortrait
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                            className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${!registrationMarksPortrait
+                                ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                 }`}
                         >
                             Landscape
                         </button>
                         <button
                             onClick={() => setRegistrationMarksPortrait(true)}
-                            className={`flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${registrationMarksPortrait
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                            className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${registrationMarksPortrait
+                                ? 'bg-white dark:bg-gray-500 text-gray-900 dark:text-white shadow-sm'
+                                : 'text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white'
                                 }`}
                         >
                             Portrait
@@ -553,12 +521,12 @@ export function GuidesSection() {
             </div>
 
             {registrationMarks !== 'none' && (
-                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+                <div className="p-3 bg-gray-100 dark:bg-gray-700/60 rounded-lg border border-gray-200 dark:border-gray-600">
                     <div className="flex items-start gap-2">
-                        <svg className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
+                        <svg className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
                             <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
                         </svg>
-                        <div className="text-sm text-blue-900 dark:text-blue-100">
+                        <div className="text-sm text-gray-800 dark:text-gray-200">
                             <p className="font-semibold mb-1.5">Silhouette Studio Settings:</p>
                             <ul className="space-y-1 text-xs leading-relaxed">
                                 <li>• Recommended bleed width: <strong>0.5mm</strong></li>

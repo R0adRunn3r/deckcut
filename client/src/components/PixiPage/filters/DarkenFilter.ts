@@ -1,14 +1,9 @@
-/**
- * DarkenFilter - PixiJS custom filter for edge darkening modes
- * 
- * Ports the darkening shader from CardCanvas/shaders.ts to PixiJS filter format.
- */
+/** The darkening shader of CardCanvas/shaders.ts as a PixiJS filter. */
 
 import { Filter, GlProgram } from 'pixi.js';
 import { DarkenMode } from '../../../../../shared/types';
 import { DARKEN_UNIFORMS_GLSL, DARKEN_FUNCTIONS_GLSL } from '@/shaders/darkenEffects';
 
-// Standard vertex shader that passes texture coordinates correctly
 const VERTEX = `
 in vec2 aPosition;
 out vec2 vTextureCoord;
@@ -46,6 +41,11 @@ ${DARKEN_UNIFORMS_GLSL}
 uniform vec2 u_resolution;
 uniform vec4 uOutputFrame;          // x, y = offset, z, w = size
 uniform vec4 uInputSize;            // x, y = texture size, z, w = 1/texture size
+// The part of the card the filter frame shows (offset xy, scale zw; the frame
+// is clipped to the screen), and the band at the card's edges, as a share of
+// its width and height, that is a chosen solid bleed colour: never darkened
+uniform vec4 u_frameUv;
+uniform vec2 u_keepEdge;
 
 ${DARKEN_FUNCTIONS_GLSL}
 
@@ -59,11 +59,18 @@ void main() {
     vec2 ratio = uOutputFrame.zw * uInputSize.zw;
     vec2 normalizedCoord = vTextureCoord / ratio;
     normalizedCoord = clamp(normalizedCoord, 0.0, 1.0);
+    // Where on the whole card this is (the frame may show only part of it)
+    vec2 cardCoord = u_frameUv.xy + normalizedCoord * u_frameUv.zw;
     
     // Pixel coordinates in the scaled sprite space (matching u_resolution)
-    vec2 pixelCoord = normalizedCoord * u_resolution;
+    vec2 pixelCoord = cardCoord * u_resolution;
     
-    if (u_darkenMode == 1) {
+    // A chosen solid bleed colour prints exactly as chosen: no darkening on it
+    bool keep = min(cardCoord.x, 1.0 - cardCoord.x) < u_keepEdge.x || min(cardCoord.y, 1.0 - cardCoord.y) < u_keepEdge.y;
+    
+    if (keep) {
+        // unchanged
+    } else if (u_darkenMode == 1) {
         rgb = applyDarkenAll(rgb);
     } else if (u_darkenMode == 2) {
         rgb = applyEdgeContrast(rgb, pixelCoord);
@@ -75,9 +82,6 @@ void main() {
 }
 `;
 
-/**
- * Convert DarkenMode string to shader int
- */
 function darkenModeToInt(mode: typeof DarkenMode[keyof typeof DarkenMode]): number {
     switch (mode) {
         case DarkenMode.None: return 0;
@@ -108,12 +112,12 @@ export class DarkenFilter extends Filter {
                     u_darkenAmount: { value: 0.0, type: 'f32' },
                     u_darkenBrightness: { value: 0.0, type: 'f32' },
                     u_resolution: { value: [100, 100], type: 'vec2<f32>' },
+                    u_frameUv: { value: [0, 0, 1, 1], type: 'vec4<f32>' },
+                    u_keepEdge: { value: [0, 0], type: 'vec2<f32>' },
                 },
             },
         });
     }
-
-    // Setters map to snake_case uniforms
 
     get darknessFactor(): number { return this.resources.darkenUniforms.uniforms.u_darknessFactor; }
     set darknessFactor(value: number) { this.resources.darkenUniforms.uniforms.u_darknessFactor = value; }
@@ -140,4 +144,12 @@ export class DarkenFilter extends Filter {
 
     get textureResolution(): [number, number] { return this.resources.darkenUniforms.uniforms.u_resolution; }
     set textureResolution(value: [number, number]) { this.resources.darkenUniforms.uniforms.u_resolution = value; }
+
+    /** The part of the card the filter frame shows: [offsetX, offsetY, scaleX, scaleY] (whole card: [0, 0, 1, 1]) */
+    get frameUv(): [number, number, number, number] { return this.resources.darkenUniforms.uniforms.u_frameUv; }
+    set frameUv(value: [number, number, number, number]) { this.resources.darkenUniforms.uniforms.u_frameUv = value; }
+
+    /** Band at the card's edges left undarkened (solid bleed colour), as a share of its width and height */
+    get keepEdge(): [number, number] { return this.resources.darkenUniforms.uniforms.u_keepEdge; }
+    set keepEdge(value: [number, number]) { this.resources.darkenUniforms.uniforms.u_keepEdge = value; }
 }

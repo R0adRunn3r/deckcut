@@ -1,8 +1,3 @@
-/**
- * DarkPixelsSection - Dark pixel handling with mode selection
- * Includes "Use Global Default" checkbox to inherit from global settings
- */
-
 import { memo } from 'react';
 import { Label, Select, Checkbox } from 'flowbite-react';
 import { StyledSlider } from '../../common/StyledSlider';
@@ -16,12 +11,11 @@ export const DarkPixelsSection = memo(function DarkPixelsSection({
     updateParam,
     defaultParams,
 }: SectionProps) {
-    // Use the explicit flag - true means use global defaults
     const isUsingGlobalSettings = params.darkenUseGlobalSettings;
     const showContrastMode = params.darkenMode === DarkenMode.ContrastEdges || params.darkenMode === DarkenMode.ContrastFull;
 
     const handleUseGlobalSettings = (checked: boolean) => {
-        // Just toggle the flag - don't change any slider values
+        // The card's own values are kept, for when the box is unchecked again
         updateParam('darkenUseGlobalSettings', checked);
     };
 
@@ -92,7 +86,6 @@ export const DarkPixelsSection = memo(function DarkPixelsSection({
                         />
                     )}
 
-                    {/* Auto Detect checkbox - only for contrast modes */}
                     {showContrastMode && (
                         <div className="flex items-center gap-2">
                             <Checkbox
@@ -106,7 +99,6 @@ export const DarkPixelsSection = memo(function DarkPixelsSection({
                         </div>
                     )}
 
-                    {/* Contrast/Brightness sliders - hidden when Auto Detect is checked (for contrast modes) */}
                     {showContrastMode && !params.darkenAutoDetect && (
                         <>
                             <StyledSlider

@@ -1,5 +1,5 @@
 import { useSettingsStore } from "@/store/settings";
-import { useUserPreferencesStore } from "@/store/userPreferences";
+import { DEFAULT_SETTINGS_PANEL_ORDER, useUserPreferencesStore } from "@/store/userPreferences";
 import { useLayoutEffect, useRef, useCallback } from "react";
 import {
   MouseSensor,
@@ -30,7 +30,11 @@ import { FilterSortSection } from "../SettingsPanel/sections/FilterSortSection";
 import { ExportSection } from "../SettingsPanel/sections/ExportSection";
 import { ApplicationSection } from "../SettingsPanel/sections/ApplicationSection";
 import { ProjectsSection } from "../SettingsPanel/sections/ProjectsSection";
+import { TwoSidedSection } from "../TwoSided/panel/TwoSidedSection";
 import { useImageProcessing } from "@/hooks/useImageProcessing";
+import { chosenOfGame, withoutChosenOf } from "@/helpers/sortAndFilterUtils";
+import { gameModule } from "@/games/registry";
+import { projectGameOf } from "@/games/legacy";
 import {
   HardDriveUpload,
   Droplet,
@@ -43,6 +47,7 @@ import {
   ChevronsDown,
   ChevronsUp,
   Folder,
+  Printer,
 } from "lucide-react";
 import { AutoTooltip } from "../common";
 import { PullToRefresh } from "../PullToRefresh";
@@ -54,37 +59,32 @@ type PageSettingsControlsProps = {
     typeof useImageProcessing
   >["reprocessSelectedImages"];
   cancelProcessing: ReturnType<typeof useImageProcessing>["cancelProcessing"];
-  cards: CardOption[]; // Passed from parent to avoid redundant DB query
+  cards: CardOption[];
   mobile?: boolean;
 };
 
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useState } from "react";
 
-// ...
-
 export function PageSettingsControls({
   cards,
   mobile,
 }: PageSettingsControlsProps) {
-  /* Global UI Preferences */
-  /* Global UI Preferences */
   const rawSettingsPanelState = useUserPreferencesStore(
     (state) => state.preferences?.settingsPanelState
   );
-  // Ensure we always have a valid object with order array
   const settingsPanelState = rawSettingsPanelState && Array.isArray(rawSettingsPanelState.order)
     ? rawSettingsPanelState
-    : { order: ['projects', 'layout', 'bleed', 'card', 'guides', 'darken', 'filterSort', 'export', 'application'], collapsed: {} };
+    : { order: DEFAULT_SETTINGS_PANEL_ORDER, collapsed: {} };
   const setSettingsPanelState = useUserPreferencesStore(
     (state) => state.setSettingsPanelState
   );
 
-  /* Helper functions for panel state */
   const setPanelOrder = (order: string[]) => {
     setSettingsPanelState({ ...settingsPanelState, order });
   };
   const togglePanelCollapse = (id: string) => {
+    if (id === "twoSided") markTwoSidedSeen();
     setSettingsPanelState({
       ...settingsPanelState,
       collapsed: {
@@ -107,12 +107,18 @@ export function PageSettingsControls({
   const isCollapsed = useUserPreferencesStore(
     (state) => state.preferences?.isSettingsPanelCollapsed ?? false
   );
+  // False until the preferences are loaded, so that the "New" badge does not flash
+  const twoSidedIsNew = useUserPreferencesStore(
+    (state) => !!state.preferences && !state.preferences.twoSidedPanelSeen
+  );
+  const markTwoSidedSeen = () => {
+    if (twoSidedIsNew) void useUserPreferencesStore.getState().markTwoSidedPanelSeen();
+  };
   const setIsSettingsPanelCollapsed = useUserPreferencesStore(
     (state) => state.setIsSettingsPanelCollapsed
   );
   const toggleSettingsPanel = useCallback(() => setIsSettingsPanelCollapsed(!isCollapsed), [isCollapsed, setIsSettingsPanelCollapsed]);
 
-  // Filter state for reactive badge
   const filterManaCost = useSettingsStore((state) => state.filterManaCost);
   const filterColors = useSettingsStore((state) => state.filterColors);
   const filterTypes = useSettingsStore((state) => state.filterTypes);
@@ -121,12 +127,18 @@ export function PageSettingsControls({
   const setFilterColors = useSettingsStore((state) => state.setFilterColors);
   const setFilterTypes = useSettingsStore((state) => state.setFilterTypes);
   const setFilterCategories = useSettingsStore((state) => state.setFilterCategories);
-  const totalFilters = filterManaCost.length + filterColors.length + filterTypes.length + filterCategories.length;
+  // The filters declared by the project's game
+  const projectGame = useSettingsStore((state) => projectGameOf(state));
+  const filterByFacet = useSettingsStore((state) => state.filterByFacet);
+  const ownChosen = chosenOfGame(gameModule(projectGame), filterByFacet);
+  const totalFilters = filterManaCost.length + filterColors.length + filterTypes.length + filterCategories.length
+    + ownChosen.reduce((count, { chosen }) => count + chosen.length, 0);
   const clearAllFilters = () => {
     setFilterManaCost([]);
     setFilterColors([]);
     setFilterTypes([]);
     setFilterCategories([]);
+    if (ownChosen.length > 0) useSettingsStore.getState().setFilterByFacet(withoutChosenOf(gameModule(projectGame), filterByFacet));
   };
 
   const isLandscape = useMediaQuery("(orientation: landscape)");
@@ -280,6 +292,22 @@ export function PageSettingsControls({
             <FilterSortSection cards={cards} />
           </SettingsPanel>
         );
+      case "twoSided":
+        return (
+          <SettingsPanel
+            key={id}
+            id={id}
+            title="Two-Sided Printing"
+            isOpen={isOpen}
+            onToggle={onToggle}
+            icon={Printer}
+            mobile={mobile}
+            tag={twoSidedIsNew ? "New" : undefined}
+            onInteract={twoSidedIsNew ? markTwoSidedSeen : undefined}
+          >
+            <TwoSidedSection cards={cards} />
+          </SettingsPanel>
+        );
       case "export":
         return (
           <SettingsPanel
@@ -351,6 +379,10 @@ export function PageSettingsControls({
               Icon = Filter;
               label = "Filter & Sort";
               break;
+            case "twoSided":
+              Icon = Printer;
+              label = "Two-Sided Printing";
+              break;
             case "export":
               Icon = HardDriveUpload;
               label = "Export";
@@ -368,8 +400,10 @@ export function PageSettingsControls({
                   toggleSettingsPanel();
                   if (settingsPanelState.collapsed[id]) {
                     togglePanelCollapse(id);
+                  } else if (id === "twoSided") {
+                    markTwoSidedSeen();
                   }
-                  // Wait for expansion animation/render
+                  // After the panel has expanded
                   setTimeout(() => {
                     const element = document.getElementById(`settings-panel-${id}`);
                     element?.scrollIntoView({ behavior: "smooth", block: "start" });

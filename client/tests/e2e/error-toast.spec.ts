@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Error Toast', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
-        await page.goto('/');
+        await openApp(page);
     });
 
     test('Error toast displays with red background on API failure', async ({ page }) => {

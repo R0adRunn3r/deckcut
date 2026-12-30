@@ -4,13 +4,9 @@ import { getEffectProcessor } from '@/helpers/effectCache';
 import { getCurrentSession, hasActiveSession } from '@/helpers/importSession';
 import { useToastStore } from '@/store/toast';
 
-/**
- * Monitors ImageProcessor and EffectProcessor to show/hide processing toast.
- * Import logging is handled by ImportSession.tryAutoFinish().
- */
+/** Shows the processing toast while the image or effect processor is active. */
 export function useProcessingMonitor(imageProcessor: ImageProcessor) {
     const hadActiveSessionRef = useRef(false);
-    // Track activity from both processors
     const imageActiveRef = useRef(false);
     const effectActiveRef = useRef(false);
 

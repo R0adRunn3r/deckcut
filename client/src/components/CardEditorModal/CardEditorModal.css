@@ -66,20 +66,20 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: #3b82f6;
+    background: var(--color-brand-500);
     cursor: pointer;
-    border: 2px solid #1e3a8a;
+    border: 2px solid var(--color-brand-900);
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
     transition: transform 0.1s, background-color 0.1s;
 }
 
 .editor-slider::-webkit-slider-thumb:hover {
-    background: #60a5fa;
+    background: var(--color-brand-400);
     transform: scale(1.1);
 }
 
 .editor-slider::-webkit-slider-thumb:active {
-    background: #2563eb;
+    background: var(--color-brand-600);
     transform: scale(0.95);
 }
 
@@ -87,14 +87,14 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: #3b82f6;
+    background: var(--color-brand-500);
     cursor: pointer;
-    border: 2px solid #1e3a8a;
+    border: 2px solid var(--color-brand-900);
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
 }
 
 .editor-slider::-moz-range-thumb:hover {
-    background: #60a5fa;
+    background: var(--color-brand-400);
 }
 
 .editor-slider::-moz-range-track {
@@ -120,7 +120,7 @@
 }
 
 .card-editor-modal select:focus {
-    border-color: #3b82f6;
+    border-color: var(--color-brand-500);
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.3);
 }
 

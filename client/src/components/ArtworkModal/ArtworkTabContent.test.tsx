@@ -33,19 +33,20 @@ vi.mock('./CardbackLibrary', () => ({
     CardbackLibrary: () => <div data-testid="cardback-library">CardbackLibrary</div>,
 }));
 
-// Mock the CardArtContent component from common
-vi.mock('../common', async (importOriginal) => {
-    const actual = await importOriginal();
+// Mock the CardArtContent component (imported from its own module, not through the common barrel)
+vi.mock('../common/CardArtContent', () => {
     return {
-        ...actual as object,
-        CardArtContent: ({ artSource, onSelectCard }: { artSource: string; onSelectCard: (name: string, url?: string) => void }) => {
+        CardArtContent: ({ artSource, onSelectPrinting, game, face, query }: { artSource: string; onSelectPrinting?: (print: unknown, face: number) => void; game?: string; face?: number; query?: string }) => {
             let testId = 'mpc-art-content';
             if (artSource === 'scryfall') testId = 'scryfall-art-content';
             if (artSource === 'upload-library') testId = 'upload-library-art-content';
             return (
                 <div
                     data-testid={testId}
-                    onClick={() => onSelectCard('Test Card', 'test-url')}
+                    data-game={game}
+                    data-face={face}
+                    data-query={query}
+                    onClick={() => onSelectPrinting?.({ name: 'Test Card' }, face ?? 0)}
                 >
                     {`CardArtContent-${artSource}`}
                 </div>
@@ -72,22 +73,16 @@ describe('ArtworkTabContent', () => {
         applyToAll: false,
         setApplyToAll: vi.fn(),
         tabLabels: { front: 'Test Card', back: 'Back' },
-        cardbackOptions: [],
-        setCardbackOptions: vi.fn(),
         defaultCardbackId: 'default-cardback',
-        filteredImageUrls: undefined,
-        displayData: {
-            name: 'Test Card',
-            imageUrls: ['https://example.com/image.jpg'],
-            id: 'test-id',
-            selectedArtId: undefined,
-            processedDisplayUrl: null,
-        },
+        hasUploadLibraryItems: false,
+        displayName: 'Test Card',
+        displaySelectedArtId: undefined,
+        finalProcessedDisplayUrl: null,
         zoomLevel: 100,
         onOpenSearch: vi.fn(),
         onSelectCardback: vi.fn(),
         onSetAsDefaultCardback: vi.fn(),
-        onSelectArtwork: vi.fn(),
+        onSelectPrinting: vi.fn(),
         onSelectMpcArt: vi.fn(),
         onClose: vi.fn(),
         onRequestDelete: vi.fn(),
@@ -158,6 +153,99 @@ describe('ArtworkTabContent', () => {
         // Note: Get All Art button was removed - MPC search is automatic via useMpcSearch hook
     });
 
+    describe('a card whose game has no catalogue', () => {
+        it('offers only the person\'s own pictures: no catalogue content mounted, no search', () => {
+            render(<ArtworkTabContent {...defaultProps} artSource="upload-library" cardGame="own-game" />);
+            expect(screen.getByTestId('upload-library-art-content')).toBeDefined();
+            expect(screen.queryByTestId('scryfall-art-content')).toBeNull();
+            expect(screen.queryByTestId('mpc-art-content')).toBeNull();
+            expect(screen.queryByText('Search for a different card...')).toBeNull();
+        });
+
+        it('still offers the card backs on the back face', () => {
+            render(<ArtworkTabContent
+                {...defaultProps}
+                cardGame="own-game"
+                artSource="upload-library"
+                selectedFace="back"
+                linkedBackCard={{ uuid: '2', name: 'Back', order: 0, isUserUpload: false }}
+            />);
+            expect(screen.getAllByText('Use Cardback').length).toBeGreaterThan(0);
+        });
+
+        it('keeps the catalogue for a card of a game that has one', () => {
+            render(<ArtworkTabContent {...defaultProps} cardGame="pokemon" />);
+            expect(screen.getByTestId('scryfall-art-content')).toBeDefined();
+            expect(screen.getAllByText('Search for a different card...').length).toBeGreaterThan(0);
+        });
+    });
+
+    describe("the card's own game", () => {
+        it('gives every place it looks in the game of the card, not the project\'s', () => {
+            render(<ArtworkTabContent {...defaultProps} cardGame="pokemon" />);
+            expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-game', 'pokemon');
+            expect(screen.getByTestId('upload-library-art-content')).toHaveAttribute('data-game', 'pokemon');
+        });
+
+        it('mounts a second source only for a card whose game has one: no other game\'s source is asked', () => {
+            const first = render(<ArtworkTabContent {...defaultProps} cardGame="mtg" />);
+            expect(screen.getByTestId('mpc-art-content')).toHaveAttribute('data-game', 'mtg');
+            first.unmount();
+
+            render(<ArtworkTabContent {...defaultProps} cardGame="pokemon" />);
+            expect(screen.queryByTestId('mpc-art-content')).toBeNull();
+        });
+
+        it('passes on the printing that was chosen, with its face', () => {
+            const onSelectPrinting = vi.fn();
+            render(<ArtworkTabContent {...defaultProps} cardGame="mtg" onSelectPrinting={onSelectPrinting} />);
+            fireEvent.click(screen.getByTestId('scryfall-art-content'));
+            expect(onSelectPrinting).toHaveBeenCalledWith({ name: 'Test Card' }, 0);
+        });
+    });
+
+    describe('a two-faced card', () => {
+        const back = { uuid: '2', name: 'Back Face', order: 0, isUserUpload: false };
+
+        it('lists the front faces on the front, and the second faces on the back for the card that is its back', () => {
+            const view = render(<ArtworkTabContent {...defaultProps} isDFC={true} linkedBackCard={back} />);
+            expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-face', '0');
+            view.rerender(<ArtworkTabContent {...defaultProps} isDFC={true} linkedBackCard={back} selectedFace="back" displayName="Back Face" tabLabels={{ front: 'Test Card', back: 'Back Face' }} />);
+            expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-face', '1');
+            // The printings are the front card's, whatever the back is now
+            expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-query', 'Test Card');
+            // The card's own second face; a card back is one step away
+            expect(screen.queryByTestId('cardback-library')).toBeNull();
+            expect(screen.getAllByText('Use Cardback').length).toBeGreaterThan(0);
+        });
+
+        for (const [what, card, uploads] of [
+            ['a card back', { uuid: '2', name: 'Blank (No Back)', order: 0, isUserUpload: false, imageId: 'cardback_builtin_blank', source: 'cardback' }, 'Back Face'],
+            ['an upload', { uuid: '2', name: 'my scan 01', order: 0, isUserUpload: true, imageId: 'ab'.repeat(32), source: 'upload-library' }, 'my scan 01'],
+            ['missing', undefined, 'Back Face'],
+        ] as const) {
+            it(`offers its second face, the uploads and the card backs when its back is ${what}`, () => {
+                render(<ArtworkTabContent
+                    {...defaultProps} cardGame="mtg" isDFC={true} linkedBackCard={card as never} selectedFace="back"
+                    displayName={card?.name ?? 'Test Card'} tabLabels={{ front: 'Test Card', back: 'Back Face' }}
+                />);
+                expect(screen.queryByTestId('cardback-library')).toBeNull();
+                expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-query', 'Test Card');
+                expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-face', '1');
+                // A community lists the second face under its own name; the person's pictures are looked for by
+                // that name too, except that a back that is one of them is found by its own
+                expect(screen.getByTestId('mpc-art-content')).toHaveAttribute('data-query', 'Back Face');
+                expect(screen.getByTestId('upload-library-art-content')).toHaveAttribute('data-query', uploads);
+                expect(screen.getAllByText('Use Cardback').length).toBeGreaterThan(0);
+            });
+        }
+
+        it('lists front faces on the back of a card that is not two-faced (another card as its back)', () => {
+            render(<ArtworkTabContent {...defaultProps} linkedBackCard={back} selectedFace="back" />);
+            expect(screen.getByTestId('scryfall-art-content')).toHaveAttribute('data-face', '0');
+        });
+    });
+
     describe('cardback library', () => {
         it('should show Use Cardback button for back face without DFC', () => {
             render(<ArtworkTabContent
@@ -180,17 +268,31 @@ describe('ArtworkTabContent', () => {
             expect(setShowCardbackLibrary).toHaveBeenCalledWith(true);
         });
 
-        it('should not show Use Cardback button for DFC cards', () => {
+        it('is the back of a card with one face whose back is a card back, or that has none', () => {
+            const view = render(<ArtworkTabContent
+                {...defaultProps}
+                selectedFace="back"
+                linkedBackCard={{ uuid: '2', name: 'Rose', order: 0, isUserUpload: false, imageId: 'cardback_builtin_mtg', source: 'cardback' }}
+            />);
+            expect(screen.getByTestId('cardback-library')).toBeDefined();
+            expect(screen.queryByTestId('scryfall-art-content')).toBeNull();
+            view.rerender(<ArtworkTabContent {...defaultProps} selectedFace="back" linkedBackCard={undefined} />);
+            expect(screen.getByTestId('cardback-library')).toBeDefined();
+        });
+
+        it('opens on the back of a two-faced card once it is asked for', () => {
             render(<ArtworkTabContent
                 {...defaultProps}
                 selectedFace="back"
                 isDFC={true}
+                showCardbackLibrary={true}
                 linkedBackCard={{ uuid: '2', name: 'Back', order: 0, isUserUpload: false }}
             />);
+            expect(screen.getByTestId('cardback-library')).toBeDefined();
             expect(screen.queryByText('Use Cardback')).toBeNull();
         });
     });
 
     // Note: Loading state tests removed - isGettingMore prop was removed
-    // CardArtContent now handles loading state internally via useScryfallPrints and useMpcSearch
+    // CardArtContent now handles loading state internally via its own search hooks
 });

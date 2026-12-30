@@ -2,16 +2,17 @@ import { useSettingsStore } from "@/store/settings";
 import { useUserPreferencesStore } from "@/store/userPreferences";
 import { useProjectStore } from "@/store/projectStore";
 import { Label, Select, Button } from "flowbite-react";
-import { ArrowDown, ArrowUp, X, ChevronDown } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, X, ChevronDown } from "lucide-react";
 import { ManaIcon } from "@/components/common";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/db";
 import { useMemo, useCallback } from "react";
 import type { CardOption } from "@/types";
-import { extractAvailableFilters } from "@/helpers/sortAndFilterUtils";
-import { getTcgConfig } from "@/config/tcgConfig";
+import { byDeclaredOrder, chosenOfGame, extractAvailableFilters, filterKey, ownFilters, ownValuesOf, sortInUse, withoutChosenOf } from "@/helpers/sortAndFilterUtils";
+import { gameModule } from "@/games/registry";
+import { gameOfCard, isEarlyGame, projectGameOf } from "@/games/legacy";
+import type { Facet } from "@/games/types";
 
-// Collapsible section component with persisted state
 interface FilterSectionProps {
     id: string;
     title: string;
@@ -83,10 +84,48 @@ function FilterSection({ id, title, children, defaultOpen = true, activeCount = 
     );
 }
 
+interface ChipProps {
+    label: string;
+    chosen: boolean;
+    onToggle: () => void;
+    /** Shows a mark when chosen, not only a colour, and enlarges the touch target */
+    marked?: boolean;
+}
+
+function Chip({ label, chosen, onToggle, marked }: ChipProps) {
+    return (
+        <button
+            type="button"
+            aria-pressed={chosen}
+            onClick={onToggle}
+            className={`px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer select-none border ${marked ? "pointer-coarse:min-h-11" : ""}
+                ${chosen
+                    ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
+                    : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600"
+                } `}
+        >
+            {marked && chosen && <Check className="mr-1 inline-block size-3 align-[-0.125em]" aria-hidden="true" />}
+            {label}
+        </button>
+    );
+}
 
 export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
-    const activeTcg = useSettingsStore((state) => state.activeTcg ?? 'mtg');
-    const cfg = getTcgConfig(activeTcg);
+    const game = gameModule(useSettingsStore((state) => projectGameOf(state)));
+    const facet = (id: string) => game.pageFilters.find((filter) => filter.id === id);
+    const early = isEarlyGame(game.id);
+    const cfg = {
+        filters: {
+            // The "early" games have a type filter without declaring it in their module
+            cardTypes: !!facet("cardTypes") || early,
+            manaValue: !!facet("manaValue"),
+            colors: !!facet("colors"),
+            categories: !!facet("categories"),
+            energyType: !!facet("energyType"),
+            matchType: !!facet("matchType"),
+        },
+        sortOptions: game.pageSorts.map((sort) => ({ value: sort.id, label: sort.label })),
+    };
 
     const sortBy = useSettingsStore((state) => state.sortBy);
     const setSortBy = useSettingsStore((state) => state.setSortBy);
@@ -103,11 +142,11 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
     const setFilterCategories = useSettingsStore((state) => state.setFilterCategories);
     const filterMatchType = useSettingsStore((state) => state.filterMatchType);
     const setFilterMatchType = useSettingsStore((state) => state.setFilterMatchType);
-    // Get access to project ID for filtering
+    const filterByFacet = useSettingsStore((state) => state.filterByFacet);
+    const setFilterByFacet = useSettingsStore((state) => state.setFilterByFacet);
     const currentProjectId = useProjectStore((state) => state.currentProjectId);
 
-    // Get all cards to extract available types and categories
-    // Use passed cards if available (preferred for sync), otherwise fallback to internal query
+    // Only when no cards are passed in
     const cardsFromQuery = useLiveQuery(async () => {
         if (cards) return [];
         if (currentProjectId) {
@@ -118,7 +157,6 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
 
     const cardsFromDb = useMemo(() => cards ?? cardsFromQuery ?? [], [cards, cardsFromQuery]);
 
-    // Extract unique card types and categories from loaded cards
     const { types: rawAvailableTypes, categories: availableCategories } = useMemo(() => {
         if (!cardsFromDb || cardsFromDb.length === 0) return { types: [], categories: [] };
         return extractAvailableFilters(cardsFromDb);
@@ -144,6 +182,23 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
         }
         return Array.from(types).sort();
     }, [cfg.filters.energyType, cardsFromDb]);
+
+    // The other filters of the game, with the values its cards have. A chosen value that no card has is listed too,
+    // so that the user can remove it
+    const declared = useMemo(() => {
+        const filters = ownFilters(game);
+        if (filters.length === 0) return [];
+        const chosenOf = new Map(chosenOfGame(game, filterByFacet).map(({ filter, chosen }) => [filter, chosen]));
+        const own = cardsFromDb.filter((card) => !card.linkedFrontId && gameOfCard(card, game.id) === game.id);
+        return filters.flatMap((filter) => {
+            const chosen = chosenOf.get(filter) ?? [];
+            const values = [...new Set([...own.flatMap((card) => ownValuesOf(card, filter)), ...chosen])].sort(byDeclaredOrder(filter));
+            return values.length > 0 ? [{ filter, values, chosen }] : [];
+        });
+    }, [game, filterByFacet, cardsFromDb]);
+
+    const choose = (filter: Facet, values: string[]) => setFilterByFacet({ ...filterByFacet, [filterKey(game.id, filter.id)]: values });
+    const wordOf = (filter: Facet, value: string) => (filter.options === "from-results" ? undefined : filter.options.find((option) => option.value === value)?.label) ?? value;
 
     const toggleManaCost = (cost: number) => {
         if (filterManaCost.includes(cost)) {
@@ -177,14 +232,16 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
         }
     };
 
+    const hasDeclaredChoice = declared.some(({ chosen }) => chosen.length > 0);
     const clearFilters = () => {
         setFilterManaCost([]);
         setFilterColors([]);
         setFilterTypes([]);
         setFilterCategories([]);
+        if (hasDeclaredChoice) setFilterByFacet(withoutChosenOf(game, filterByFacet));
     };
 
-    const hasActiveFilters = filterManaCost.length > 0 || filterColors.length > 0 || filterTypes.length > 0 || filterCategories.length > 0;
+    const hasActiveFilters = filterManaCost.length > 0 || filterColors.length > 0 || filterTypes.length > 0 || filterCategories.length > 0 || hasDeclaredChoice;
 
     const manaCosts = [0, 1, 2, 3, 4, 5, 6, 7];
     const colors: { id: "W" | "U" | "B" | "R" | "G" | "C" | "M"; label: string }[] = [
@@ -199,14 +256,13 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
 
     return (
         <div className="space-y-3">
-            {/* Sort Controls */}
             <div className="space-y-2">
                 <Label>Sort By</Label>
                 <div className="flex gap-2">
                     <Select
                         className="flex-1"
-                        value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as "manual" | "name" | "type" | "cmc" | "color" | "rarity")}
+                        value={sortInUse(game, sortBy)}
+                        onChange={(e) => setSortBy(e.target.value)}
                     >
                         {cfg.sortOptions.map((opt) => {
                             if (opt.value === 'color' && cfg.filters.energyType && availableEnergyTypes.length === 0) return null;
@@ -225,53 +281,28 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
 
             <hr className="border-gray-200 dark:border-gray-600" />
 
-            {/* Card Types Filter */}
-            {availableTypes.length > 0 && (
-                <FilterSection id="cardTypes" title="Card Types" activeCount={filterTypes.length} onClear={() => setFilterTypes([])}>
+            {cfg.filters.cardTypes && availableTypes.length > 0 && (
+                <FilterSection id="cardTypes" title={facet("cardTypes")?.label ?? "Card Types"} activeCount={filterTypes.length} onClear={() => setFilterTypes([])}>
                     <div className="grid grid-cols-[repeat(auto-fit,minmax(70px,1fr))] gap-1.5">
                         {availableTypes.map((type) => (
-                            <button
-                                key={type}
-                                onClick={() => toggleType(type)}
-                                className={`px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer select-none border
-                                    ${filterTypes.includes(type)
-                                        ? "bg-blue-600 text-white border-blue-700"
-                                        : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600"
-                                    } `}
-                            >
-                                {type}
-                            </button>
+                            <Chip key={type} label={type} chosen={filterTypes.includes(type)} onToggle={() => toggleType(type)} />
                         ))}
                     </div>
                 </FilterSection>
             )}
 
-            {/* Deck Categories Filter (Archidekt only, config-gated) */}
             {cfg.filters.categories && availableCategories.length > 0 && (
-                <FilterSection id="deckCategories" title="Deck Categories" activeCount={filterCategories.length} onClear={() => setFilterCategories([])}>
+                <FilterSection id="deckCategories" title={facet("categories")!.label} activeCount={filterCategories.length} onClear={() => setFilterCategories([])}>
                     <div className="grid grid-cols-[repeat(auto-fit,minmax(80px,1fr))] gap-1.5">
                         {availableCategories.map((cat) => (
-                            <button
-                                key={cat}
-                                onClick={() => toggleCategory(cat)}
-                                className={`px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer select-none border
-                                    ${filterCategories.includes(cat)
-                                        ? "bg-purple-600 text-white border-purple-700"
-                                        : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600"
-                                    } `}
-                            >
-                                {cat}
-                            </button>
+                            <Chip key={cat} label={cat} chosen={filterCategories.includes(cat)} onToggle={() => toggleCategory(cat)} marked={!early} />
                         ))}
                     </div>
                 </FilterSection>
             )}
 
-
-
-            {/* Mana Cost Filter — config-gated */}
             {cfg.filters.manaValue && (
-                <FilterSection id="manaValue" title="Mana Value" activeCount={filterManaCost.length} onClear={() => setFilterManaCost([])}>
+                <FilterSection id="manaValue" title={facet("manaValue")!.label} activeCount={filterManaCost.length} onClear={() => setFilterManaCost([])}>
                     <div className="flex flex-wrap gap-1 my-1">
                         {manaCosts.map((cost) => (
                             <div
@@ -279,7 +310,7 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
                                 onClick={() => toggleManaCost(cost)}
                                 className={`w-8 h-8 flex items-center justify-center rounded-full border cursor-pointer select-none transition-colors
                                     ${filterManaCost.includes(cost)
-                                        ? "bg-blue-600 text-white border-blue-700 font-bold"
+                                        ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-bold"
                                         : "bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-600"
                                     }
 `}
@@ -291,9 +322,8 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
                 </FilterSection>
             )}
 
-            {/* Color Filter — config-gated */}
             {cfg.filters.colors && (
-                <FilterSection id="colors" title="Colors" activeCount={filterColors.length} onClear={() => setFilterColors([])}>
+                <FilterSection id="colors" title={facet("colors")!.label} activeCount={filterColors.length} onClear={() => setFilterColors([])}>
                     <div className="flex flex-wrap gap-2 my-1">
                         {colors.map((c) => (
                             <div
@@ -313,9 +343,9 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
                 </FilterSection>
             )}
 
-            {/* Energy Type Filter — config-gated (only shown if any cards have energy type data) */}
+            {/* Energy types are kept in the colour filter's state */}
             {cfg.filters.energyType && availableEnergyTypes.length > 0 && (
-                <FilterSection id="energyType" title="Energy Type" activeCount={filterColors.length} onClear={() => setFilterColors([])}>
+                <FilterSection id="energyType" title={facet("energyType")!.label} activeCount={filterColors.length} onClear={() => setFilterColors([])}>
                     <div className="grid grid-cols-[repeat(auto-fit,minmax(72px,1fr))] gap-1.5">
                         {availableEnergyTypes.map((type) => (
                             <button
@@ -334,15 +364,14 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
                 </FilterSection>
             )}
 
-            {/* Match Type Toggle */}
             {cfg.filters.matchType && <div className="flex items-center justify-between">
-                <Label>Match Type</Label>
+                <Label>{facet("matchType")!.label}</Label>
                 <div className="flex bg-gray-200 dark:bg-gray-700 rounded-lg p-1">
                     <button
                         onClick={() => setFilterMatchType("partial")}
                         className={`px-3 py-1 text-xs rounded-md transition-colors ${filterMatchType === "partial"
                             ? "bg-white dark:bg-gray-600 shadow text-gray-900 dark:text-white"
-                            : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                            : "text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-gray-200"
                             } `}
                     >
                         Partial
@@ -351,7 +380,7 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
                         onClick={() => setFilterMatchType("exact")}
                         className={`px-3 py-1 text-xs rounded-md transition-colors ${filterMatchType === "exact"
                             ? "bg-white dark:bg-gray-600 shadow text-gray-900 dark:text-white"
-                            : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                            : "text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-gray-200"
                             } `}
                     >
                         Exact
@@ -359,7 +388,22 @@ export function FilterSortSection({ cards }: { cards?: CardOption[] }) {
                 </div>
             </div>}
 
-            {/* Clear Filters */}
+            {declared.map(({ filter, values, chosen }) => (
+                <FilterSection key={filter.id} id={filterKey(game.id, filter.id)} title={filter.label} activeCount={chosen.length} onClear={() => choose(filter, [])}>
+                    <div role="group" aria-label={filter.label} className="grid grid-cols-[repeat(auto-fit,minmax(70px,1fr))] gap-1.5">
+                        {values.map((value) => (
+                            <Chip
+                                key={value}
+                                label={wordOf(filter, value)}
+                                chosen={chosen.includes(value)}
+                                onToggle={() => choose(filter, chosen.includes(value) ? chosen.filter((other) => other !== value) : [...chosen, value])}
+                                marked
+                            />
+                        ))}
+                    </div>
+                </FilterSection>
+            ))}
+
             {hasActiveFilters && (
                 <div className="pt-2">
                     <Button

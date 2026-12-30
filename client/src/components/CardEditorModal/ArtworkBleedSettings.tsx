@@ -1,16 +1,47 @@
-import { Button, Checkbox, Label } from "flowbite-react";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { Button } from "flowbite-react";
+import { useLayoutEffect, useState, useRef, useCallback } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useArtworkModalStore } from "@/store/artworkModal";
 import { useCardEditorModalStore } from "@/store/cardEditorModal";
 import { useSettingsStore } from "@/store/settings";
 import { useSelectionStore } from "@/store/selection";
-import { undoableUpdateCardBleedSettings } from "@/helpers/undoableActions";
+import { undoableUpdateCardBleedFill, undoableUpdateCardBleedSettings } from "@/helpers/undoableActions";
 import { BleedModeControl } from "./BleedModeControl";
 import { getHasBuiltInBleed } from "@/helpers/imageSpecs";
-import { AutoTooltip } from "../common";
 import { db } from "@/db";
 import { Palette } from "lucide-react";
+import { CardBleedFill } from "@/components/BleedFill/CardBleedFill";
+import { bleedStrings } from "@/components/BleedFill/strings";
+import { Callout } from "@/components/TwoSided/common/ui";
+import { focusRing, hintClass, labelClass } from "@/components/TwoSided/common/styles";
+
+const NO_SELECTION = new Set<string>();
+const S = bleedStrings.cardSettings;
+
+function CheckRow({ id, checked, onChange, label, hint }: {
+    id: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+    label: string;
+    hint: string;
+}) {
+    return (
+        <div className="flex items-start gap-2.5">
+            <input
+                id={id}
+                type="checkbox"
+                checked={checked}
+                onChange={(e) => onChange(e.target.checked)}
+                aria-describedby={`${id}-hint`}
+                className={`mt-0.5 size-4 shrink-0 cursor-pointer rounded border-gray-400 text-blue-600 accent-blue-600 dark:border-gray-400 dark:bg-gray-700 ${focusRing}`}
+            />
+            <div className="min-w-0">
+                <label htmlFor={id} className="block cursor-pointer text-sm font-medium text-gray-900 dark:text-white">{label}</label>
+                <p id={`${id}-hint`} className={`mt-0.5 ${hintClass}`}>{hint}</p>
+            </div>
+        </div>
+    );
+}
 
 interface ArtworkBleedSettingsProps {
     selectedFace: 'front' | 'back';
@@ -27,6 +58,14 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
 
     const activeCard = selectedFace === 'back' && linkedBackCard ? linkedBackCard : modalCard;
 
+    // The modal's copy of the card dates from when it opened; the bleed type needs the stored one
+    const storedFront = useLiveQuery(
+        () => (modalCard?.uuid ? db.cards.get(modalCard.uuid) : undefined),
+        [modalCard?.uuid]
+    );
+    const liveFront = storedFront && storedFront.uuid === modalCard?.uuid ? storedFront : modalCard;
+    const fillCard = selectedFace === 'back' && linkedBackCard ? linkedBackCard : liveFront;
+
     const activeImage = useLiveQuery(
         () => (activeCard?.imageId ? db.images.get(activeCard.imageId) : undefined),
         [activeCard?.imageId]
@@ -34,7 +73,6 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
 
     const globalBleedWidth = useSettingsStore((state) => state.bleedEdgeWidth);
 
-    // --- Local State ---
     const [sameAsFront, setSameAsFront] = useState(true);
     const globalSourceAmount = useSettingsStore((state) => state.withBleedSourceAmount);
     const [hasBleedBuiltIn, setHasBleedBuiltIn] = useState<boolean>(false);
@@ -47,7 +85,9 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
     const lastCardUuidRef = useRef<string | null>(null);
     const lastBackCardImageIdRef = useRef<string | null>(null);
 
-    useEffect(() => {
+    // Layout effects, here and for saving: a click on controls that have just been drawn must find them
+    // already set to the card, and must be the change that is saved
+    useLayoutEffect(() => {
         if (activeCard) {
             userEditedRef.current = false;
             setHasBleedBuiltIn(getHasBuiltInBleed(activeCard) ?? false);
@@ -76,7 +116,9 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
             if ((cardChanged || backCardChanged) && selectedFace === 'back' && modalCard && linkedBackCard) {
                 const settingsMatch =
                     modalCard.bleedMode === linkedBackCard.bleedMode &&
-                    modalCard.generateBleedMm === linkedBackCard.generateBleedMm;
+                    modalCard.generateBleedMm === linkedBackCard.generateBleedMm &&
+                    modalCard.bleedFill === linkedBackCard.bleedFill &&
+                    modalCard.bleedFillColor === linkedBackCard.bleedFillColor;
                 setSameAsFront(settingsMatch);
             }
         }
@@ -84,6 +126,10 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
 
     const isBackTab = selectedFace === 'back';
     const hasLinkedBack = !!linkedBackCard;
+    const selectedCards: Set<string> = useSelectionStore((state) => state.selectedCards) ?? NO_SELECTION;
+    const fillTargets = activeCard
+        ? (!isBackTab && selectedCards.size > 1 && modalCard && selectedCards.has(modalCard.uuid) ? Array.from(selectedCards) : [activeCard.uuid])
+        : [];
 
     const editSameAsFront = useCallback((v: boolean) => { userEditedRef.current = true; setSameAsFront(v); }, []);
     const editHasBleedBuiltIn = useCallback((v: boolean) => { userEditedRef.current = true; setHasBleedBuiltIn(v); }, []);
@@ -92,7 +138,7 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
     const editTargetMode = useCallback((v: 'default' | 'manual' | 'none') => { userEditedRef.current = true; setTargetMode(v); }, []);
     const editManualTargetAmount = useCallback((v: number) => { userEditedRef.current = true; setManualTargetAmount(v); }, []);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!userEditedRef.current) return;
         userEditedRef.current = false;
 
@@ -107,12 +153,16 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
                 await undoableUpdateCardBleedSettings(
                     [activeCard.uuid],
                     {
-                        hasBuiltInBleed: getHasBuiltInBleed(activeCard), // Keep back card's intrinsic property
+                        hasBuiltInBleed: getHasBuiltInBleed(activeCard), // a property of the back's own image, as is existingBleedMm
                         bleedMode: modalCard.bleedMode,
-                        existingBleedMm: activeCard.existingBleedMm, // Keep back card's intrinsic property
+                        existingBleedMm: activeCard.existingBleedMm,
                         generateBleedMm: modalCard.generateBleedMm
                     }
                 );
+                await undoableUpdateCardBleedFill([activeCard.uuid], {
+                    bleedFill: liveFront?.bleedFill ?? null,
+                    bleedFillColor: liveFront?.bleedFillColor ?? null,
+                });
                 return;
             }
 
@@ -150,103 +200,72 @@ export function ArtworkBleedSettings({ selectedFace }: ArtworkBleedSettingsProps
         };
 
         void persistSettings();
-    }, [hasBleedBuiltIn, sourceMode, providedBleedAmount, targetMode, manualTargetAmount, sameAsFront, isBackTab, activeCard, modalCard]);
+    }, [hasBleedBuiltIn, sourceMode, providedBleedAmount, targetMode, manualTargetAmount, sameAsFront, isBackTab, activeCard, modalCard, liveFront]);
 
     if (isBackTab && !hasLinkedBack) {
         return (
-            <div className="p-4 space-y-4">
-                <div className="p-3 bg-yellow-50 dark:bg-yellow-900/30 rounded-lg border border-yellow-200 dark:border-yellow-800">
-                    <p className="text-sm text-yellow-800 dark:text-yellow-200">
-                        <strong>No back card selected.</strong> Please select a cardback from the Artwork tab first to configure bleed settings for the back.
-                    </p>
-                </div>
+            <div className="p-4 px-4 sm:px-16">
+                <Callout tone="info" title={S.noBackTitle}>
+                    <p>{S.noBackBody}</p>
+                </Callout>
             </div>
         );
     }
 
     return (
         <div className="flex flex-col h-full bg-white dark:bg-gray-700 max-h-full overflow-hidden">
-            <div className="flex-1 overflow-y-auto p-4 px-16 space-y-6 min-h-0">
+            <div className="flex-1 overflow-y-auto p-4 px-4 sm:px-16 space-y-6 min-h-0">
                 {selectedFace === 'back' && linkedBackCard && (
-                    <div className="space-y-3">
-                        <div className="bg-blue-50 dark:bg-blue-900/30 p-3 rounded-lg border border-blue-100 dark:border-blue-800">
-                            <div className="flex items-center gap-2">
-                                <Checkbox
-                                    id="same-as-front"
-                                    checked={sameAsFront}
-                                    onChange={(e) => editSameAsFront(e.target.checked)}
-                                    className="mt-0.5"
-                                />
-                                <div className="flex items-center gap-2 flex-1">
-                                    <Label htmlFor="same-as-front" className="cursor-pointer font-medium dark:text-white">
-                                        Same as front
-                                    </Label>
-                                    <AutoTooltip content="Use the same bleed settings as the front face of this card" />
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <CheckRow id="same-as-front" checked={sameAsFront} onChange={editSameAsFront} label={S.sameAsFront} hint={S.sameAsFrontHint} />
                 )}
                 {(selectedFace === 'front' || !sameAsFront) && (
                     <div className="space-y-6">
-                        <div className="flex items-center gap-2">
-                            <h3 className="text-lg font-medium dark:text-white">Bleed Settings</h3>
-                            <AutoTooltip
-                                content="Configure how bleed edges are handled for this card."
-                                className="w-5 h-5 text-gray-400 hover:text-gray-500 dark:text-gray-500 dark:hover:text-gray-400 cursor-pointer"
-                            />
+                        <div>
+                            <h3 className="text-base font-semibold text-gray-900 dark:text-white">{S.heading}</h3>
+                            <p className={`mt-0.5 ${hintClass}`}>{fillTargets.length > 1 ? S.headingHintMany(fillTargets.length) : S.headingHint}</p>
                         </div>
-                        <div className="p-3 bg-gray-100 dark:bg-gray-700 rounded-lg">
-                            <div className="flex items-center gap-2">
-                                <Checkbox
-                                    id="has-bleed-built-in"
-                                    checked={hasBleedBuiltIn}
-                                    onChange={(e) => editHasBleedBuiltIn(e.target.checked)}
-                                    className="mt-0.5"
-                                />
-                                <div className="flex items-center gap-2 flex-1">
-                                    <Label htmlFor="has-bleed-built-in" className="cursor-pointer font-medium dark:text-white">
-                                        Built-in Bleed
-                                    </Label>
-                                    <AutoTooltip content="Check this if the image already includes bleed edges (e.g., from MPC Autofill)" />
-                                </div>
-                            </div>
+                        <div className="space-y-3">
+                            <CheckRow id="has-bleed-built-in" checked={hasBleedBuiltIn} onChange={editHasBleedBuiltIn} label={S.builtIn} hint={S.builtInHint} />
                             {hasBleedBuiltIn && (
-                                <div className="ml-8 mt-2 space-y-2">
+                                <div className="ml-7 space-y-1.5">
+                                    <h4 className={labelClass}>{S.builtInAmount}</h4>
                                     <BleedModeControl
                                         idPrefix="source"
                                         groupName="source-mode"
                                         mode={sourceMode}
                                         onModeChange={editSourceMode}
-                                        defaultLabel={`Use Type Default`}
+                                        defaultLabel={S.sameAsProject}
+                                        manualLabel={S.otherAmount}
                                         amount={providedBleedAmount}
                                         onAmountChange={editProvidedBleedAmount}
                                         showNone={false}
                                         valueDefault="default"
                                     />
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                                        <span className="font-medium">Tip:</span> Setting to 0mm will ignore the built-in bleed and allow bleed generation at any desired amount.
-                                    </p>
+                                    <p className={hintClass}>{S.builtInAmountHint}</p>
                                 </div>
                             )}
                         </div>
-                        <div className="space-y-2">
-                            <h4 className="font-medium dark:text-white">Bleed Width</h4>
+                        <div className="space-y-1.5">
+                            <h4 className={labelClass}>{S.width}</h4>
                             <BleedModeControl
                                 idPrefix="target"
                                 groupName="target-mode"
                                 mode={targetMode}
                                 onModeChange={editTargetMode}
-                                defaultLabel={`Use ${hasBleedBuiltIn ? "Type Default" : "Global Bleed Width"}`}
+                                defaultLabel={S.sameAsProject}
+                                manualLabel={S.otherWidth}
+                                noneLabel={S.none}
                                 amount={manualTargetAmount}
                                 onAmountChange={editManualTargetAmount}
                                 valueDefault="default"
                             />
+                            <p className={hintClass}>{hasBleedBuiltIn ? S.widthHintWith : S.widthHintWithout}</p>
                         </div>
+                        {fillCard && <CardBleedFill card={fillCard} uuids={fillTargets} selectionNote={false} />}
                     </div>
                 )}
             </div>
-            <div className="flex-none p-4 px-16 border-t border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 z-10">
+            <div className="flex-none p-4 px-4 sm:px-16 border-t border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 z-10">
                 {activeCard && (
                     <Button
                         color="light"

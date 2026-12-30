@@ -1,90 +1,109 @@
 import { useRef, useCallback } from "react";
 import { ImportOrchestrator } from "@/helpers/ImportOrchestrator";
 import type { ImportIntent } from "@/helpers/importParsers";
+import type { CorrectedName } from "@/helpers/streamCards";
+import type { ReadLine } from "../../../shared/types";
 import { useToastStore } from "@/store/toast";
 import { handleAutoImportTokens } from "@/helpers/tokenImportHelper";
 
 interface UseCardImportOptions {
-    /**
-     * Called when the import process completes successfully.
-     */
-    onComplete?: () => void;
+    onComplete?: (report: ImportReport) => void;
+}
+
+export interface ImportReport {
+    /** Names whose typing slip was corrected */
+    corrected: readonly CorrectedName[];
+    /** Cards whose requested printing does not exist, as requested: each got another printing */
+    printingsNotFound: readonly string[];
+    /** Number of cards not found, and number waiting for the user to choose */
+    notFound: number;
+    toChoose: number;
+    /** Lines that gave no card because their catalogue could not be asked, and why; null when all were answered */
+    unreached: { lines: ReadonlySet<ReadLine>; message: string } | null;
+}
+
+export interface ProcessOptions {
+    /** Report unreachable lines in `unreached` so they can be retried, instead of adding error cards for them. */
+    handBack?: boolean;
 }
 
 export interface UseCardImportReturn {
-    /**
-     * Process an array of import intents.
-     * Handles AbortController management, error handling, and auto-token import.
-     */
-    processCards: (intents: ImportIntent[]) => Promise<void>;
-    /**
-     * Cancel any active import operation.
-     */
+    /** Resolves to null when the import was stopped or failed. */
+    processCards: (intents: ImportIntent[], options?: ProcessOptions) => Promise<ImportReport | null>;
     cancel: () => void;
 }
 
 /**
- * Shared hook for processing card import intents.
- * Extracts common logic from DecklistUploader and DeckBuilderImporter.
- *
- * Features:
- * - AbortController management for cancellation
- * - Generation tracking for stale request handling
- * - Consistent error handling with toast notifications
- * - Auto-import tokens when enabled
+ * Processes import intents, with error toasts, automatic token import and cancellation.
+ * Imports started through one instance are queued, so pressing Fetch twice loses no list.
  */
 export function useCardImport(options: UseCardImportOptions = {}): UseCardImportReturn {
-    const fetchController = useRef<AbortController | null>(null);
-    const fetchGenerationRef = useRef(0);
-    // Use ref for onComplete to avoid stale closure issues
+    const controllers = useRef(new Set<AbortController>());
+    const queue = useRef<Promise<unknown>>(Promise.resolve());
     const onCompleteRef = useRef(options.onComplete);
     onCompleteRef.current = options.onComplete;
 
-    const processCards = useCallback(async (intents: ImportIntent[]) => {
-        const currentGeneration = ++fetchGenerationRef.current;
-
-        // Cancel any existing operation
-        if (fetchController.current) {
-            fetchController.current.abort();
-        }
-        fetchController.current = new AbortController();
-
+    const processCards = useCallback((intents: ImportIntent[], { handBack = false }: ProcessOptions = {}): Promise<ImportReport | null> => {
         if (intents.length === 0) {
             useToastStore.getState().showErrorToast("No valid cards found to import. Please check your input.");
-            return;
+            return Promise.resolve(null);
         }
 
-        try {
-            await ImportOrchestrator.process(intents, {
-                signal: fetchController.current.signal,
-                onComplete: () => {
-                    // Use ref to get latest callback
-                    onCompleteRef.current?.();
+        const controller = new AbortController();
+        controllers.current.add(controller);
 
-                    // Auto-import tokens (helper checks setting internally)
-                    void handleAutoImportTokens({ silent: true });
-                }
+        const run = async (): Promise<ImportReport | null> => {
+            if (controller.signal.aborted) return null;
+            const corrected: CorrectedName[] = [];
+            const printingsNotFound: string[] = [];
+            let notFound = 0;
+            let toChoose = 0;
+            const unreached = new Set<ReadLine>();
+            let whyUnreached = "";
+            const report = (): ImportReport => ({
+                corrected, printingsNotFound, notFound, toChoose,
+                unreached: unreached.size > 0 ? { lines: unreached, message: whyUnreached } : null,
             });
-        } catch (err: unknown) {
-            // Ignore errors from stale fetches
-            if (currentGeneration !== fetchGenerationRef.current) return;
+            try {
+                await ImportOrchestrator.process(intents, {
+                    signal: controller.signal,
+                    onCorrected: (name) => { corrected.push(name); },
+                    onPrintingNotFound: (asked) => { printingsNotFound.push(asked); },
+                    onNotFound: (copies) => { notFound += copies; },
+                    onToChoose: (copies) => { toChoose += copies; },
+                    ...(handBack ? {
+                        onUnreached: (entries, message) => {
+                            for (const { line } of entries) if (line) unreached.add(line);
+                            whyUnreached ||= message;
+                        },
+                    } : {}),
+                    onComplete: () => {
+                        onCompleteRef.current?.(report());
+                        void handleAutoImportTokens({ silent: true });
+                    }
+                });
+                return controller.signal.aborted ? null : report();
+            } catch (err: unknown) {
+                if (controller.signal.aborted) return null;
+                if (err instanceof Error && err.name !== "AbortError") {
+                    useToastStore.getState().showErrorToast(err.message || "Something went wrong while fetching cards.");
+                } else if (!(err instanceof Error)) {
+                    useToastStore.getState().showErrorToast("An unknown error occurred while fetching cards.");
+                }
+                return null;
+            } finally {
+                controllers.current.delete(controller);
+            }
+        };
 
-            if (err instanceof Error && err.name !== "AbortError") {
-                useToastStore.getState().showErrorToast(err.message || "Something went wrong while fetching cards.");
-            } else if (!(err instanceof Error)) {
-                useToastStore.getState().showErrorToast("An unknown error occurred while fetching cards.");
-            }
-        } finally {
-            // Only clear if this is still the active generation
-            if (currentGeneration === fetchGenerationRef.current) {
-                fetchController.current = null;
-            }
-        }
-    }, []); // No dependencies - uses refs for callbacks
+        const result = queue.current.then(run);
+        queue.current = result;
+        return result;
+    }, []);
 
     const cancel = useCallback(() => {
-        fetchController.current?.abort();
-        fetchController.current = null;
+        for (const controller of controllers.current) controller.abort();
+        controllers.current.clear();
     }, []);
 
     return { processCards, cancel };

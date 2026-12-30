@@ -26,6 +26,12 @@ vi.mock('@/hooks/useZoomShortcuts', () => ({
     useZoomShortcuts: vi.fn(),
 }));
 
+// AdvancedSearch imports CardArtContent from its own module: give it the same stand-in as the barrel's
+vi.mock('../common/CardArtContent', async () => {
+    const common = await import('../common');
+    return { CardArtContent: (common as unknown as { CardArtContent: unknown }).CardArtContent };
+});
+
 vi.mock('../common', () => ({
     ArtSourceToggle: ({
         value,

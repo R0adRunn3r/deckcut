@@ -1,13 +1,10 @@
 /**
- * PixiVirtualCanvas Component
- * 
- * Single PixiJS Application that renders ALL pages, cut guides, and cards.
- * Uses viewport-sized canvas with internal scroll/zoom transforms.
- * Only 1 WebGL context regardless of page count.
+ * One viewport-sized PixiJS canvas that draws every page, guide and card, scrolling and zooming internally:
+ * a single WebGL context whatever the page count.
  */
 
 import { useRef, useEffect, useLayoutEffect, useState, useCallback, memo } from 'react';
-import { Application, Container, Sprite as PixiSprite, Texture, Graphics } from 'pixi.js';
+import { Application, Container, Sprite as PixiSprite, Texture, Graphics, Rectangle } from 'pixi.js';
 import { DarkenFilter, AdjustmentFilter } from './filters';
 import {
     pixiSingleton,
@@ -15,6 +12,7 @@ import {
     setPixiApp,
 } from './pixiSingleton';
 import { calculateHoloAnimation, type HoloAnimationStyle } from './holoAnimation';
+import { useClearAreas } from './useClearAreas';
 import { usePageGuides } from './usePageGuides';
 import { usePerCardGuides } from './usePerCardGuides';
 import { useRegistrationMarks } from './useRegistrationMarks';
@@ -31,28 +29,32 @@ import { useSettingsStore } from '../../store/settings';
 import { getEffectiveGlobalDarkenMode } from '../../helpers/imageSourceUtils';
 import { ImageSource } from '../../../../shared/types';
 import { CONSTANTS } from "@/constants/commonConstants";
-
-// --- Types ---
+import { exactFillEdgesMm } from "@/helpers/bleedFill";
+import { fitStalePicture } from "@/helpers/staleFit";
+import type { PreparedPictureRecord } from "@/helpers/imageSpecs";
 
 export interface CardWithGlobalLayout {
     card: CardOption;
+    backCard?: CardOption;
     imageBlob?: Blob;
     backBlob?: Blob;
-    frontImageId?: string; // For artwork change detection
+    frontImageId?: string;
     backImageId?: string;
     backOverrides?: CardOption['overrides'];
     darknessFactor: number;
+    /** Pixel sizes, when known: a picture of another shape shown whole leaves a gap that is not darkened. */
+    picture?: PreparedPictureRecord;
+    backPicture?: PreparedPictureRecord;
     imageSource?: ImageSource;
     backImageSource?: ImageSource;
-    // Position in pixels relative to page content origin (before zoom)
+    /** Pixels from the page content origin, before zoom. */
     globalX: number;
     globalY: number;
     width: number;
     height: number;
-    // Bleed for cut guide rendering
     bleedMm: number;
     backBleedMm?: number;
-    // Precomputed hashes for fast memo comparison (avoids JSON.stringify on every render)
+    /** Precomputed so the memo comparison needs no JSON.stringify per render. */
     overridesHash?: string;
     backOverridesHash?: string;
 }
@@ -61,7 +63,7 @@ export interface PageLayoutInfo {
     pageIndex: number;
     pageWidthPx: number;
     pageHeightPx: number;
-    pageYOffset: number; // Y position of this page (including gap)
+    pageYOffset: number; // includes the gaps between pages
 }
 
 interface PixiVirtualCanvasProps {
@@ -69,40 +71,34 @@ interface PixiVirtualCanvasProps {
     pages: PageLayoutInfo[];
     viewportWidth: number;
     viewportHeight: number;
-    scrollTop: number; // Still needed for React-based calculations (viewport culling)
-    scrollContainerRef?: React.RefObject<HTMLDivElement | null>; // For synchronous scroll updates
+    scrollTop: number; // for viewport culling
+    scrollContainerRef?: React.RefObject<HTMLDivElement | null>; // for scroll updates outside React's render cycle
     zoom: number;
     globalDarkenMode: DarkenMode;
     flippedCards: Set<string>;
     activeId?: string | null;
-    // Layout settings for page cut guides
     guideWidth: number;
     cutLineStyle: 'none' | 'full' | 'edges';
-    // Per-card guide settings
     perCardGuideStyle: 'corners' | 'rounded-corners' | 'dashed-corners' | 'dashed-rounded-corners' | 'solid-squared-rect' | 'dashed-squared-rect' | 'dashed-rounded-rect' | 'solid-rounded-rect' | 'none';
-    perCardGuideColor: number; // Hex color for PixiJS (e.g., 0x39FF14)
+    perCardGuideColor: number; // 0xRRGGBB
     perCardGuidePlacement: 'inside' | 'outside' | 'center';
-    cutGuideLengthMm: number; // Length of corner guides in mm
-    // Registration marks
+    cutGuideLengthMm: number;
     registrationMarks: 'none' | '3' | '4';
     registrationMarksPortrait: boolean;
-    // Theme
     isDarkMode: boolean;
-    // Callback when card textures are loaded (for placeholder hiding)
+    /** Receives the cards whose textures are loaded, so their placeholders can be hidden. */
     onRenderedCardsChange?: (renderedCardUuids: Set<string>) => void;
     className?: string;
     style?: React.CSSProperties;
 }
 
-// Margin above/below viewport to pre-render cards (increased for smoother scrolling)
+// Cards this far (px) above or below the viewport are rendered ahead of scrolling
 const RENDER_MARGIN = 1000;
 
-// Number of cards to pre-initialize on startup (four pages worth)
+// Cards kept loaded even when out of view: four pages of nine
 const PRE_INIT_COUNT = 36;
 
-// Blank cardback ID - cards with this back should show white when flipped
 const BLANK_CARDBACK_ID = 'cardback_builtin_blank';
-
 
 function PixiVirtualCanvasInner({
     cards,
@@ -128,7 +124,10 @@ function PixiVirtualCanvasInner({
     className,
     style,
 }: PixiVirtualCanvasProps) {
-    // Subscribe to global darken settings for reactivity (trigger re-render on change)
+    const cardWidthMm = useSettingsStore((s) => s.cardWidthMm);
+    const cardHeightMm = useSettingsStore((s) => s.cardHeightMm);
+    const cardCornerRadiusMm = useSettingsStore((s) => s.cardCornerRadiusMm);
+    const pictureFit = useSettingsStore((s) => s.pictureFit);
     const globalDarkenContrast = useSettingsStore((s) => s.darkenContrast);
     const globalDarkenEdgeWidth = useSettingsStore((s) => s.darkenEdgeWidth);
     const globalDarkenAmount = useSettingsStore((s) => s.darkenAmount);
@@ -138,28 +137,31 @@ function PixiVirtualCanvasInner({
     const darkenApplyToMpc = useSettingsStore((s) => s.darkenApplyToMpc);
     const darkenApplyToUploads = useSettingsStore((s) => s.darkenApplyToUploads);
     const darkenApplyToCardbacks = useSettingsStore((s) => s.darkenApplyToCardbacks);
+    const bleedFill = useSettingsStore((s) => s.bleedFill);
+    const bleedSolidMode = useSettingsStore((s) => s.bleedSolidMode);
+    const bleedSolidColor = useSettingsStore((s) => s.bleedSolidColor);
+    const withBleedSourceAmount = useSettingsStore((s) => s.withBleedSourceAmount);
+    const withBleedTargetMode = useSettingsStore((s) => s.withBleedTargetMode);
+    const noBleedTargetMode = useSettingsStore((s) => s.noBleedTargetMode);
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const appRef = useRef<Application | null>(null);
     const worldContainerRef = useRef<Container | null>(null);
     const pagesContainerRef = useRef<Container | null>(null);
-    const pageGuidesContainerRef = useRef<Container | null>(null); // Page guides under cards
+    const pageGuidesContainerRef = useRef<Container | null>(null);
     const cardsContainerRef = useRef<Container | null>(null);
-    const guidesContainerRef = useRef<Container | null>(null); // Per-card guides on top of cards
+    const guidesContainerRef = useRef<Container | null>(null);
     const spritesRef = useRef<Map<string, SpriteData>>(new Map());
     const pageGraphicsRef = useRef<Map<number, Graphics>>(new Map());
-    const updateCounterRef = useRef(0); // Track update calls to prevent race conditions
+    const updateCounterRef = useRef(0); // lets an async sprite update see that a later one replaced it
     const [isReady, setIsReady] = useState(false);
 
-    // Store dimensions in ref for init effect to access
+    // Refs, so the init effect reads current values without depending on them
     const dimensionsRef = useRef({ width: viewportWidth, height: viewportHeight });
     dimensionsRef.current = { width: viewportWidth, height: viewportHeight };
-
-    // Store zoom in ref for init effect to access (avoids stale closure issue)
     const zoomRef = useRef(zoom);
     zoomRef.current = zoom;
 
-    // Track the card that was just dropped
     const [recentlyDroppedId, setRecentlyDroppedId] = useState<string | null>(null);
     const previousActiveIdRef = useRef<string | null>(null);
 
@@ -172,36 +174,31 @@ function PixiVirtualCanvasInner({
         previousActiveIdRef.current = activeId ?? null;
     }, [activeId]);
 
-    // Holographic animation state
-    const holoAngleRef = useRef(45); // Default angle
-    const holoStrengthRef = useRef(50); // Default strength (animated for pulse)
+    const holoAngleRef = useRef(45);
+    const holoStrengthRef = useRef(50);
     const lastAnimationTimeRef = useRef(performance.now());
     const [holoAnimationTick, setHoloAnimationTick] = useState(0);
 
-    // Check if any card has holographic effect enabled
     const hasHoloCards = cards.some(({ card }) => {
         const overrides = card.overrides;
         return overrides?.holoEffect && overrides.holoEffect !== 'none';
     });
 
-    // Trigger immediate re-render when holo settings change (especially for static 'none' animation mode)
+    // Forces a render when holo settings change: with animation 'none' no tick would do it
     const holoSettingsKey = cards.map(c =>
         `${c.card.overrides?.holoEffect}:${c.card.overrides?.holoAnimation}:${c.card.overrides?.holoSpeed}:${c.card.overrides?.holoStrength}:${c.card.overrides?.holoSweepWidth}`
     ).join(',');
 
     useEffect(() => {
         if (!isReady) return;
-        // Trigger a tick to force re-render when holo settings change
         setHoloAnimationTick(t => t + 1);
     }, [isReady, holoSettingsKey]);
 
-    // Holographic animation effect
-    // Store cards in ref so animation loop doesn't need cards in deps
+    // A ref, so the animation loop does not restart when the cards change
     const cardsRef = useRef(cards);
     cardsRef.current = cards;
 
     useEffect(() => {
-        // Respect user's motion preferences
         const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (!hasHoloCards || !isReady || prefersReducedMotion) return;
 
@@ -212,8 +209,7 @@ function PixiVirtualCanvasInner({
             const delta = (now - lastAnimationTimeRef.current) / 1000;
             lastAnimationTimeRef.current = now;
 
-            // Find any card with auto animation and get its settings
-            // Use ref to avoid depending on cards array
+            // The first animated card sets the angle and strength for all
             let hasAutoAnimation = false;
             let animationStyle = 'wave';
             let speed = 5;
@@ -250,26 +246,21 @@ function PixiVirtualCanvasInner({
         intervalId = setInterval(animate, 50); // 20 FPS
 
         return () => { if (intervalId) clearInterval(intervalId); };
-        // Stable deps only - cards accessed via ref
     }, [hasHoloCards, isReady]);
 
-    // Initialize PixiJS Application - TRUE SINGLETON pattern
-    // Only allows one initialization, reuses existing app
     useEffect(() => {
         if (!canvasRef.current) return;
 
         const canvas = canvasRef.current;
         const sprites = spritesRef.current;
 
-        // If singleton already initialized and valid, just reuse it
-        if (pixiSingleton.app && pixiSingleton.app.stage) {
-            // Reattach refs to existing singleton
+        if (pixiSingleton.app?.stage && pixiSingleton.canvas === canvas) {
             appRef.current = pixiSingleton.app;
             worldContainerRef.current = pixiSingleton.worldContainer;
             pagesContainerRef.current = pixiSingleton.pagesContainer;
+            pageGuidesContainerRef.current = pixiSingleton.pageGuidesContainer;
             cardsContainerRef.current = pixiSingleton.cardsContainer;
             guidesContainerRef.current = pixiSingleton.guidesContainer;
-            // Set initial zoom scale on reattach
             if (pixiSingleton.worldContainer) {
                 pixiSingleton.worldContainer.scale.set(zoomRef.current);
             }
@@ -277,9 +268,7 @@ function PixiVirtualCanvasInner({
             return;
         }
 
-        // If currently initializing, wait for it
         if (pixiSingleton.isInitializing) {
-            // Wait for existing init to complete, then attach
             const waitForInit = async () => {
                 if (pixiSingleton.initPromise) {
                     await pixiSingleton.initPromise;
@@ -288,9 +277,9 @@ function PixiVirtualCanvasInner({
                     appRef.current = pixiSingleton.app;
                     worldContainerRef.current = pixiSingleton.worldContainer;
                     pagesContainerRef.current = pixiSingleton.pagesContainer;
+                    pageGuidesContainerRef.current = pixiSingleton.pageGuidesContainer;
                     cardsContainerRef.current = pixiSingleton.cardsContainer;
                     guidesContainerRef.current = pixiSingleton.guidesContainer;
-                    // Set initial zoom scale when recovering
                     if (pixiSingleton.worldContainer) {
                         pixiSingleton.worldContainer.scale.set(zoomRef.current);
                     }
@@ -301,12 +290,12 @@ function PixiVirtualCanvasInner({
             return;
         }
 
-        // Clean up any invalid singleton (stage destroyed)
-        if (pixiSingleton.app && !pixiSingleton.app.stage) {
+        // Destroyed, or left by a canvas that was removed while its app was starting
+        if (pixiSingleton.app) {
             resetPixiSingleton();
         }
 
-        // Start initialization - set flag immediately to prevent duplicates
+        // Set before the async init, so that a second mount waits instead of starting another
         pixiSingleton.isInitializing = true;
 
         const initApp = async () => {
@@ -334,10 +323,9 @@ function PixiVirtualCanvasInner({
                 return;
             }
 
-            // Create container hierarchy
+            // Draw order, bottom to top: pages, page guides, cards, per-card guides
             const worldContainer = new Container();
             worldContainer.label = 'world-container';
-            // Set initial zoom scale immediately on creation
             worldContainer.scale.set(zoomRef.current);
             newApp.stage.addChild(worldContainer);
 
@@ -345,7 +333,6 @@ function PixiVirtualCanvasInner({
             pagesContainer.label = 'pages-container';
             worldContainer.addChild(pagesContainer);
 
-            // Page cut guides: UNDER cards
             const pageGuidesContainer = new Container();
             pageGuidesContainer.label = 'page-guides-container';
             worldContainer.addChild(pageGuidesContainer);
@@ -354,12 +341,10 @@ function PixiVirtualCanvasInner({
             cardsContainer.label = 'cards-container';
             worldContainer.addChild(cardsContainer);
 
-            // Per-card cut guides: ON TOP of cards
             const guidesContainer = new Container();
             guidesContainer.label = 'per-card-guides-container';
             worldContainer.addChild(guidesContainer);
 
-            // Store in singleton
             pixiSingleton.app = newApp;
             pixiSingleton.canvas = canvas;
             pixiSingleton.worldContainer = worldContainer;
@@ -369,10 +354,9 @@ function PixiVirtualCanvasInner({
             pixiSingleton.guidesContainer = guidesContainer;
             pixiSingleton.isInitializing = false;
 
-            // Expose app for PixiCardPreview to use
+            // PixiCardPreview renders with this app
             setPixiApp(newApp);
 
-            // Store in refs
             appRef.current = newApp;
             worldContainerRef.current = worldContainer;
             pagesContainerRef.current = pagesContainer;
@@ -384,15 +368,12 @@ function PixiVirtualCanvasInner({
 
         pixiSingleton.initPromise = initApp();
 
-        // Capture refs for cleanup (must be done before return per React lint)
         const pageGraphics = pageGraphicsRef.current;
         const blobUrls = blobUrlsRef.current;
 
-        // Cleanup only clears component-local resources, not the singleton
         return () => {
             setIsReady(false);
 
-            // Clean up card sprites (component-local)
             try {
                 sprites.forEach((data) => destroySpriteData(data));
                 sprites.clear();
@@ -400,7 +381,6 @@ function PixiVirtualCanvasInner({
                 // Ignore
             }
 
-            // Clean up page graphics
             try {
                 pageGraphics.forEach((g) => {
                     try { g?.destroy(); } catch { /* ignore */ }
@@ -410,8 +390,6 @@ function PixiVirtualCanvasInner({
                 // Ignore
             }
 
-
-            // Clean up blob URLs
             try {
                 blobUrls.forEach((url) => {
                     try { URL.revokeObjectURL(url); } catch { /* ignore */ }
@@ -421,19 +399,18 @@ function PixiVirtualCanvasInner({
                 // Ignore
             }
 
-            // Reset singleton on unmount to get fresh WebGL context on remount
-            // This is important when key changes to force a clean reinit
+            // A remount (a changed key) must start with a fresh WebGL context
             resetPixiSingleton();
 
             appRef.current = null;
             worldContainerRef.current = null;
             pagesContainerRef.current = null;
+            pageGuidesContainerRef.current = null;
             cardsContainerRef.current = null;
             guidesContainerRef.current = null;
         };
     }, []);
 
-    // Resize canvas when viewport changes
     useEffect(() => {
         if (!appRef.current) return;
         try {
@@ -444,13 +421,12 @@ function PixiVirtualCanvasInner({
         }
     }, [viewportWidth, viewportHeight]);
 
-    // Update world container zoom (separate from scroll for clarity)
     useLayoutEffect(() => {
         if (!worldContainerRef.current) return;
         worldContainerRef.current.scale.set(zoom);
     }, [zoom]);
 
-    // Synchronous scroll handling - bypasses React render cycle for perfect sync with CardControlsOverlay
+    // Scrolls and renders synchronously, outside React, to stay aligned with CardControlsOverlay
     useEffect(() => {
         const scrollContainer = scrollContainerRef?.current;
         const world = worldContainerRef.current;
@@ -459,14 +435,11 @@ function PixiVirtualCanvasInner({
 
         const handleScroll = () => {
             const currentScrollTop = scrollContainer?.scrollTop ?? scrollTop;
-            // world.y is in screen coordinates, so applies directly
-            // Zoom is handled by world.scale, so we don't divide here
+            // Screen pixels: not divided by the zoom, which world.scale applies
             world.y = -currentScrollTop;
-            // Immediate render for synchronous visual update
             app.render();
         };
 
-        // Initial position
         handleScroll();
 
         if (scrollContainer) {
@@ -475,7 +448,6 @@ function PixiVirtualCanvasInner({
         }
     }, [scrollContainerRef, scrollTop, zoom]);
 
-    // Track blob URLs for cleanup
     const blobUrlsRef = useRef<Map<string, string>>(new Map());
     useEffect(() => {
         const urls = blobUrlsRef.current;
@@ -485,7 +457,6 @@ function PixiVirtualCanvasInner({
         };
     }, []);
 
-    // Create texture from blob - uses Image element for reliable loading
     const createTexture = useCallback(async (blob: Blob, cacheKey: string): Promise<Texture | null> => {
         const existingUrl = blobUrlsRef.current.get(cacheKey);
         let url: string;
@@ -498,7 +469,6 @@ function PixiVirtualCanvasInner({
         }
 
         try {
-            // Create an Image element to load the blob
             const img = new Image();
             await new Promise<void>((resolve, reject) => {
                 img.onload = () => resolve();
@@ -506,15 +476,13 @@ function PixiVirtualCanvasInner({
                 img.src = url;
             });
 
-            // Create texture from the loaded image
             const texture = Texture.from(img);
-            // Enable mipmapping and anisotropic filtering to reduce aliasing/moiré when cards are scaled down
+            // Mipmaps and anisotropic filtering reduce moiré and shimmer when cards are scaled down
             if (texture.source) {
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
                 const source = texture.source as any;
                 source.mipmap = true;
 
-                // Anisotropic filtering is crucial for reducing shimmering on high-frequency patterns
                 if (source.style) {
                     source.style.anisotropy = 16;
                     source.style.minFilter = 'linear';
@@ -531,13 +499,11 @@ function PixiVirtualCanvasInner({
         }
     }, []);
 
-    // Render page backgrounds
     useEffect(() => {
         if (!isReady || !pagesContainerRef.current) return;
         const container = pagesContainerRef.current;
         const existingGraphics = pageGraphicsRef.current;
 
-        // Remove pages that no longer exist
         const currentPageIndices = new Set(pages.map(p => p.pageIndex));
         existingGraphics.forEach((g, idx) => {
             if (!currentPageIndices.has(idx)) {
@@ -547,8 +513,7 @@ function PixiVirtualCanvasInner({
             }
         });
 
-        // Create/update page backgrounds
-        // gray-700 = #374151 = 0x374151
+        // 0x374151 is Tailwind's gray-700
         const pageColor = isDarkMode ? 0x374151 : 0xffffff;
         pages.forEach((page) => {
             let g = existingGraphics.get(page.pageIndex);
@@ -559,7 +524,6 @@ function PixiVirtualCanvasInner({
             }
 
             g.clear();
-            // Page background with theme color
             g.rect(0, page.pageYOffset, page.pageWidthPx, page.pageHeightPx);
             g.fill({ color: pageColor });
         });
@@ -569,7 +533,8 @@ function PixiVirtualCanvasInner({
         }
     }, [isReady, pages, isDarkMode]);
 
-    // Page-level cut guides - delegated to hook
+    const clearFaces = useClearAreas(cards, flippedCards);
+
     usePageGuides({
         isReady,
         container: pageGuidesContainerRef.current,
@@ -579,9 +544,9 @@ function PixiVirtualCanvasInner({
         cutLineStyle,
         guidePlacement: perCardGuidePlacement,
         guideWidth,
+        clearFaces,
     });
 
-    // Per-card cut guides - delegated to hook
     usePerCardGuides({
         isReady,
         container: guidesContainerRef.current,
@@ -593,9 +558,10 @@ function PixiVirtualCanvasInner({
         guideWidth,
         cutGuideLengthMm,
         activeId,
+        clearFaces,
     });
 
-    // Registration marks - delegated to hook (use guidesContainer so marks render on top)
+    // In guidesContainer, so that the marks are drawn over the cards
     useRegistrationMarks({
         isReady,
         container: guidesContainerRef.current,
@@ -605,23 +571,19 @@ function PixiVirtualCanvasInner({
         registrationMarksPortrait,
     });
 
-    // Update card sprites
     useEffect(() => {
         if (!isReady || !cardsContainerRef.current) return;
         const container = cardsContainerRef.current;
         const sprites = spritesRef.current;
 
-        // Increment counter to track this update call
         const thisUpdate = ++updateCounterRef.current;
         const isStale = () => updateCounterRef.current !== thisUpdate;
 
         const updateSprites = async () => {
-            // If already stale, skip entirely
             if (isStale()) return;
 
             const currentCardIds = new Set(cards.map(c => c.card.uuid));
 
-            // Helper to clean up sprite and revoke blob URLs
             const cleanupSprite = (uuid: string) => {
                 const data = sprites.get(uuid);
                 if (!data) return;
@@ -633,7 +595,7 @@ function PixiVirtualCanvasInner({
                     console.warn('[PixiVirtualCanvas] Error removing sprite:', e);
                 }
 
-                // Revoke blob URLs to free memory (fix for ERR_BLOB_OUT_OF_MEMORY)
+                // Blob URLs left alive end in ERR_BLOB_OUT_OF_MEMORY
                 const frontKey = `front-${uuid}`;
                 const backKey = `back-${uuid}`;
                 const oldFrontUrl = blobUrlsRef.current.get(frontKey);
@@ -650,32 +612,27 @@ function PixiVirtualCanvasInner({
                 sprites.delete(uuid);
             };
 
-            // Remove sprites for cards that no longer exist
             sprites.forEach((_, uuid) => {
                 if (!currentCardIds.has(uuid)) {
                     cleanupSprite(uuid);
                 }
             });
 
-            // Calculate visible range (in content coordinates, accounting for zoom)
+            // In content coordinates (before zoom)
             const visibleTop = scrollTop / zoom - RENDER_MARGIN;
             const visibleBottom = (scrollTop + viewportHeight) / zoom + RENDER_MARGIN;
 
-            // Create/update sprites for visible cards
             for (let i = 0; i < cards.length; i++) {
-                // Check if stale before processing each card
                 if (isStale()) return;
 
                 const { card, imageBlob, backBlob, frontImageId, backImageId, backOverrides, darknessFactor, imageSource, backImageSource, globalX, globalY, width, height } = cards[i];
                 const uuid = card.uuid;
 
-                // Check if card is visible OR should be pre-initialized
                 const cardBottom = globalY + height;
                 const cardTop = globalY;
                 const shouldPreInit = i < PRE_INIT_COUNT;
                 const isInView = cardBottom >= visibleTop && cardTop <= visibleBottom;
 
-                // Skip if being dragged
                 if (activeId === uuid || recentlyDroppedId === uuid) {
                     const existing = sprites.get(uuid);
                     if (existing) {
@@ -684,22 +641,19 @@ function PixiVirtualCanvasInner({
                     continue;
                 }
 
-                // If sprite exists but is now out of view (and not in pre-init range), destroy it to free memory
+                // Out of view: destroyed to free memory
                 if (sprites.has(uuid) && !isInView && !shouldPreInit) {
                     cleanupSprite(uuid);
                     continue;
                 }
 
-                // Skip if not visible and not pre-init
                 if (!isInView && !shouldPreInit) {
                     continue;
                 }
 
-                // Get or create sprite
                 let spriteData = sprites.get(uuid);
                 const isFlipped = flippedCards.has(uuid);
 
-                // Check if artwork has changed (imageId changed = different artwork selected)
                 const frontBlobSize = imageBlob?.size ?? 0;
                 const backBlobSize = backBlob?.size;
                 const artworkChanged = spriteData && (
@@ -709,7 +663,6 @@ function PixiVirtualCanvasInner({
                     spriteData.backBlobSize !== backBlobSize
                 );
 
-                // If artwork changed, destroy old sprite data and recreate
                 if (artworkChanged && spriteData) {
                     cleanupSprite(uuid);
                     spriteData = undefined;
@@ -720,18 +673,14 @@ function PixiVirtualCanvasInner({
                     let isPlaceholder = false;
 
                     if (!imageBlob) {
-                        // Create placeholder texture (black)
                         frontTexture = Texture.WHITE;
                         isPlaceholder = true;
                     } else {
-                        // Check staleness again before async operations
                         if (isStale()) return;
 
                         frontTexture = await createTexture(imageBlob, `front-${uuid}`);
 
-                        // Check staleness after async
                         if (isStale()) {
-                            // If texture creation failed or stale, cleanup handled by next pass or cache eviction
                             continue;
                         }
                     }
@@ -744,13 +693,12 @@ function PixiVirtualCanvasInner({
                         if (isStale()) return;
                     }
 
-                    // Determine initial texture
                     const initialTexture = isFlipped && backTexture ? backTexture : frontTexture;
 
                     const sprite = new PixiSprite(initialTexture);
 
                     if (isPlaceholder) {
-                        sprite.tint = 0x000000; // Black tint for placeholder
+                        sprite.tint = 0x000000;
                     }
 
                     const darkenFilter = new DarkenFilter();
@@ -763,52 +711,65 @@ function PixiVirtualCanvasInner({
                         sprite,
                         darkenFilter,
                         adjustFilter,
-                        frontTexture: frontTexture!, // Store placeholder texture (Texture.WHITE) so sprite remains valid
+                        frontTexture: frontTexture!,
                         backTexture,
                         frontBlobSize,
                         backBlobSize,
                         frontImageId,
                         backImageId,
-                        isPlaceholder, // Flag to indicate this is a placeholder
+                        isPlaceholder,
                     };
                     sprites.set(uuid, spriteData);
                 }
 
                 const { sprite, darkenFilter, adjustFilter, frontTexture, backTexture } = spriteData;
 
-                // Check if this is a blank cardback (should be transparent when flipped)
+                // A blank back is not drawn at all: the page shows through
                 const isBlankBack = backImageId === BLANK_CARDBACK_ID;
-                // Hide sprite if:
-                // - Flipped with blank cardback, OR
-                // - Flipped but back texture is still loading (not yet available)
                 const isBackLoading = isFlipped && !backTexture && !isBlankBack;
                 const shouldHide = (isFlipped && isBlankBack) || isBackLoading;
 
-                // Update texture based on flip state - skip texture update if hidden
-                if (!shouldHide) {
-                    const targetTexture = isFlipped && backTexture ? backTexture : frontTexture;
-                    if (sprite.texture !== targetTexture) {
-                        sprite.texture = targetTexture;
-                    }
-                }
-
-                // Update position and size (in content coordinates - zoom applied by container)
                 const activeBleedMm = isFlipped && cards[i].backBleedMm !== undefined ? cards[i].backBleedMm! : cards[i].bleedMm;
                 const bleedDiffMm = activeBleedMm - cards[i].bleedMm;
                 const bleedDiffPx = bleedDiffMm * CONSTANTS.DISPLAY_MM_TO_PX;
+                const boxX = globalX - bleedDiffPx;
+                const boxY = globalY - bleedDiffPx;
+                const boxWidth = width + (bleedDiffPx * 2);
+                const boxHeight = height + (bleedDiffPx * 2);
 
-                sprite.x = globalX - bleedDiffPx;
-                sprite.y = globalY - bleedDiffPx;
-                sprite.width = width + (bleedDiffPx * 2);
-                sprite.height = height + (bleedDiffPx * 2);
-                // Hide sprite if blank cardback or back is loading
+                // After a change of card size or fit, a picture prepared for the previous one is drawn
+                // in proportion, never stretched, until its replacement is ready
+                const targetTexture = isFlipped && backTexture ? backTexture : frontTexture;
+                const stale = spriteData.isPlaceholder || shouldHide
+                    ? null
+                    : fitStalePicture(targetTexture.width, targetTexture.height, boxWidth, boxHeight, pictureFit === "whole" ? "contain" : "cover");
+                let shownTexture = targetTexture;
+                if (stale && (stale.frame.width < targetTexture.width - 0.5 || stale.frame.height < targetTexture.height - 0.5)) {
+                    const frame = new Rectangle(Math.round(stale.frame.x), Math.round(stale.frame.y), Math.max(1, Math.round(stale.frame.width)), Math.max(1, Math.round(stale.frame.height)));
+                    const key = `${frame.x},${frame.y},${frame.width},${frame.height}`;
+                    if (spriteData.fitted?.of !== targetTexture || spriteData.fitted.key !== key) {
+                        spriteData.fitted?.texture.destroy(false);
+                        spriteData.fitted = { of: targetTexture, key, texture: new Texture({ source: targetTexture.source, frame }) };
+                    }
+                    shownTexture = spriteData.fitted.texture;
+                } else if (spriteData.fitted) {
+                    if (sprite.texture === spriteData.fitted.texture) sprite.texture = targetTexture;
+                    spriteData.fitted.texture.destroy(false);
+                    spriteData.fitted = undefined;
+                }
+
+                if (!shouldHide && sprite.texture !== shownTexture) {
+                    sprite.texture = shownTexture;
+                }
+
+                sprite.x = boxX + (stale ? stale.place.x : 0);
+                sprite.y = boxY + (stale ? stale.place.y : 0);
+                sprite.width = stale ? stale.place.width : boxWidth;
+                sprite.height = stale ? stale.place.height : boxHeight;
                 sprite.visible = !shouldHide;
 
-                // Update filters based on card overrides and global settings
-                // Use back overrides when flipped, front overrides otherwise
                 const overrides = isFlipped ? (backOverrides ?? card.overrides) : card.overrides;
 
-                // Calculate effective global darken mode for this specific card
                 const currentSource = isFlipped ? (backImageSource ?? null) : (imageSource ?? null);
                 const effectiveGlobalDarkenMode = getEffectiveGlobalDarkenMode(
                     globalDarkenMode,
@@ -819,10 +780,8 @@ function PixiVirtualCanvasInner({
                     darkenApplyToCardbacks
                 );
 
-                // Darken filter always uses the standard screen layout dimensions
                 const standardTextureSize: [number, number] = [width, height];
 
-                // Apply darken filter
                 applyDarkenFilter(darkenFilter, overrides, {
                     darkenMode: effectiveGlobalDarkenMode,
                     darkenContrast: globalDarkenContrast,
@@ -832,20 +791,32 @@ function PixiVirtualCanvasInner({
                     darkenAutoDetect: globalDarkenAutoDetect,
                 }, darknessFactor, standardTextureSize);
 
+                // A solid colour chosen by the user is not darkened, as in the export: neither the bleed
+                // band nor the gap beside a picture shown whole
+                const activeCard = isFlipped ? (cards[i].backCard ?? card) : card;
+                const activePicture = isFlipped && cards[i].backCard ? cards[i].backPicture : cards[i].picture;
+                const keepMm = exactFillEdgesMm(activeCard, activeBleedMm, {
+                    bleedFill, bleedSolidMode, bleedSolidColor, withBleedSourceAmount, withBleedTargetMode, noBleedTargetMode,
+                    cardWidthMm, cardHeightMm, cardCornerRadiusMm, pictureFit,
+                }, activePicture);
+                darkenFilter.keepEdge = [
+                    keepMm.x / (cardWidthMm + 2 * activeBleedMm),
+                    keepMm.y / (cardHeightMm + 2 * activeBleedMm),
+                ];
+
                 const dpi = useSettingsStore.getState().dpi ?? 300;
                 const SCREEN_DPI = 96.0;
                 const kernelScale = Math.max(1.0, dpi / SCREEN_DPI);
 
-                // Scale adjustment resolution to dynamically match the PDF worker's relative sizing geometry.
+                // Matches the relative kernel size of the PDF worker
                 adjustFilter.resolution = zoom > 0 ? kernelScale / zoom : 1;
                 const physicalTextureSize: [number, number] = [width, height];
 
-                // Calculate holo animation and apply adjustment filter
                 const holoAnimation = calculateCardHoloAnimation(overrides);
                 applyAdjustmentFilter(adjustFilter, overrides, physicalTextureSize, holoAnimation);
 
-                // Compute UV correction for holo effects when card is partially clipped by screen
-                // Get current scroll position directly from container for better sync (avoids lag from React state)
+                // A filter's UVs cover only the part of the card on screen: the holo shader needs the offset
+                // and scale of that part. The scroll is read from the container, as React state lags behind.
                 const currentScrollTop = scrollContainerRef?.current?.scrollTop ?? scrollTop;
                 const screenTop = currentScrollTop / zoom;
                 const screenBottom = (currentScrollTop + viewportHeight) / zoom;
@@ -853,19 +824,24 @@ function PixiVirtualCanvasInner({
                 const cardClippedBottom = Math.min(cardBottom, screenBottom);
                 const clippedHeight = cardClippedBottom - cardClippedTop;
 
-                // Calculate the UV offset (how far down the card the visible portion starts)
-                // and UV scale (what fraction of the card is visible)
                 if (clippedHeight < height && clippedHeight > 0) {
-                    // Card is partially clipped - shader needs UV correction
                     const uvOffsetY = (cardClippedTop - cardTop) / height;
                     const uvScaleY = clippedHeight / height;
                     adjustFilter.holoUvOffset = [0, uvOffsetY];
                     adjustFilter.holoUvScale = [1, uvScaleY];
                 } else {
-                    // Card is fully visible (or not visible at all) - no correction needed
                     adjustFilter.holoUvOffset = [0, 0];
                     adjustFilter.holoUvScale = [1, 1];
                 }
+
+                // The same for the darken filter, but of the sprite, which is larger when a flipped back has more bleed
+                const spriteTop = sprite.y;
+                const spriteHeight = sprite.height;
+                const shownTop = Math.max(spriteTop, screenTop);
+                const shownBottom = Math.min(spriteTop + spriteHeight, screenBottom);
+                darkenFilter.frameUv = shownBottom - shownTop < spriteHeight && shownBottom > shownTop
+                    ? [0, (shownTop - spriteTop) / spriteHeight, 1, (shownBottom - shownTop) / spriteHeight]
+                    : [0, 0, 1, 1];
 
                 const useGlobal = overrides?.darkenUseGlobalSettings ?? true;
                 const effectiveMode = useGlobal ? effectiveGlobalDarkenMode : (overrides?.darkenMode ?? effectiveGlobalDarkenMode);
@@ -880,7 +856,6 @@ function PixiVirtualCanvasInner({
                 sprite.filters = filters.length > 0 ? filters : null;
             }
 
-            // Render only if still current
             if (!isStale() && appRef.current) {
                 try {
                     appRef.current.render();
@@ -889,15 +864,11 @@ function PixiVirtualCanvasInner({
                 }
             }
 
-            // Report which cards have loaded textures (for placeholder hiding)
-            // Exclude placeholders and flipped cards without a valid back texture
             if (onRenderedCardsChange && !isStale()) {
                 const renderedUuids = new Set<string>();
                 sprites.forEach((spriteData, uuid) => {
-                    // Skip if this is a placeholder (front image not loaded)
                     if (spriteData.isPlaceholder) return;
 
-                    // If card is flipped, check if backTexture exists
                     const isFlipped = flippedCards.has(uuid);
                     if (isFlipped && !spriteData.backTexture) return;
 
@@ -908,9 +879,6 @@ function PixiVirtualCanvasInner({
         };
 
         updateSprites();
-
-        // No cleanup needed - staleness is tracked by counter
-        // Include serialized holo params to detect nested override changes
     }, [
         isReady,
         cards,
@@ -930,6 +898,16 @@ function PixiVirtualCanvasInner({
         darkenApplyToMpc,
         darkenApplyToUploads,
         darkenApplyToCardbacks,
+        bleedFill,
+        bleedSolidMode,
+        bleedSolidColor,
+        withBleedSourceAmount,
+        withBleedTargetMode,
+        noBleedTargetMode,
+        cardWidthMm,
+        cardHeightMm,
+        cardCornerRadiusMm,
+        pictureFit,
         flippedCards,
         createTexture,
         onRenderedCardsChange,
@@ -954,7 +932,6 @@ function PixiVirtualCanvasInner({
     );
 }
 
-// Props that need simple equality check (reference or primitive)
 const SHALLOW_COMPARE_KEYS: (keyof PixiVirtualCanvasProps)[] = [
     'viewportWidth', 'viewportHeight', 'scrollTop', 'zoom',
     'globalDarkenMode', 'flippedCards', 'activeId',
@@ -963,20 +940,17 @@ const SHALLOW_COMPARE_KEYS: (keyof PixiVirtualCanvasProps)[] = [
     'registrationMarks', 'registrationMarksPortrait',
 ];
 
-// Card properties that need simple equality check
 const CARD_SHALLOW_KEYS: (keyof CardWithGlobalLayout)[] = [
     'imageBlob', 'backBlob', 'globalX', 'globalY', 'width', 'height', 'darknessFactor',
     'bleedMm', 'backBleedMm',
-    'frontImageId', 'backImageId', // Important for detecting artwork changes even if blob refs stay same
+    'frontImageId', 'backImageId',
 ];
 
 function arePropsEqual(prevProps: PixiVirtualCanvasProps, nextProps: PixiVirtualCanvasProps): boolean {
-    // Check all shallow-compare props
     for (const key of SHALLOW_COMPARE_KEYS) {
         if (prevProps[key] !== nextProps[key]) return false;
     }
 
-    // Deep-compare cards array
     const prevCards = prevProps.cards;
     const nextCards = nextProps.cards;
     if (prevCards.length !== nextCards.length) return false;
@@ -985,15 +959,12 @@ function arePropsEqual(prevProps: PixiVirtualCanvasProps, nextProps: PixiVirtual
         const prev = prevCards[i];
         const next = nextCards[i];
 
-        // Check UUID first (different card entirely)
         if (prev.card.uuid !== next.card.uuid) return false;
 
-        // Check shallow card properties
         for (const key of CARD_SHALLOW_KEYS) {
             if (prev[key] !== next[key]) return false;
         }
 
-        // Compare using precomputed hashes (faster than JSON.stringify on every render)
         if (prev.overridesHash !== next.overridesHash) return false;
         if (prev.backOverridesHash !== next.backOverridesHash) return false;
     }

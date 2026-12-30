@@ -1,5 +1,10 @@
 /// <reference types="vite/client" />
 
+/** From the root package.json (vite.config.ts) */
+declare const __APP_VERSION__: string;
+/** The address of the source code, from the root package.json */
+declare const __APP_SOURCE__: string;
+
 interface ImportMetaEnv {
   readonly VITE_API_BASE: string;
 }
@@ -11,13 +16,11 @@ interface ImportMeta {
 declare module 'swiper/css';
 declare module 'swiper/css/effect-coverflow';
 
-// Allow importing files as raw strings
 declare module '*?raw' {
   const content: string;
   export default content;
 }
 
-// Electron auto-updater types
 interface UpdateInfo {
   version: string;
   files: Array<{ url: string; sha512: string; size: number }>;

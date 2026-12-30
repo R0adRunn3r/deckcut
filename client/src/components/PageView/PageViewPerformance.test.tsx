@@ -150,6 +150,9 @@ describe("PageView Performance", () => {
                 clear = vi.fn();
                 rect = vi.fn();
                 fill = vi.fn();
+                moveTo = vi.fn();
+                lineTo = vi.fn();
+                stroke = vi.fn();
                 destroy = vi.fn();
             }
 
@@ -158,6 +161,7 @@ describe("PageView Performance", () => {
                 Container,
                 Sprite,
                 Graphics,
+                GraphicsContext: Graphics,
                 Texture: { from: vi.fn(), WHITE: {} },
                 Filter: class Filter { },
             };

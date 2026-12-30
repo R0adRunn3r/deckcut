@@ -1,7 +1,8 @@
 import { Button } from "flowbite-react";
-import { Copy, Trash, Settings, Palette } from "lucide-react";
+import { Copy, Trash, Settings, Palette, Grid3x3 } from "lucide-react";
 import { useEffect } from "react";
 import { useSelectionStore } from "@/store/selection";
+import { pageOfCard } from "@/store/selectionPages";
 import { undoableDeleteCard, undoableDeleteCardsBatch, undoableDuplicateCard, undoableDuplicateCardsBatch } from "@/helpers/undoableActions";
 import { useArtworkModalStore, useCardEditorModalStore, useSettingsStore } from "@/store";
 import { db, type Image } from "@/db";
@@ -18,9 +19,10 @@ interface PageViewContextMenuProps {
     cards: CardOption[];
     allCards: CardOption[];
     flippedCards: Set<string>;
+    /** Card uuids of each page, in page order (front faces only) */
+    pages: string[][];
 }
 
-/** Helper to get card with its back card and images from database */
 async function getCardWithImages(allCards: CardOption[], cardUuid: string, globalDpi: number) {
     const card = allCards.find(c => c.uuid === cardUuid);
     if (!card || !card.imageId) return null;
@@ -52,9 +54,10 @@ async function getCardWithImages(allCards: CardOption[], cardUuid: string, globa
     return { card, image: image ?? null, backCard, backImage: backImage ?? null };
 }
 
-export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCards, flippedCards }: PageViewContextMenuProps) {
+export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCards, flippedCards, pages }: PageViewContextMenuProps) {
     const selectedCards = useSelectionStore((state) => state.selectedCards);
     const clearSelection = useSelectionStore((state) => state.clearSelection);
+    const selectCards = useSelectionStore((state) => state.selectCards);
     const openArtworkModal = useArtworkModalStore((state) => state.openModal);
     const openCardEditor = useCardEditorModalStore((state) => state.openModal);
     const hasSelection = selectedCards.size > 0;
@@ -83,6 +86,20 @@ export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCar
 
     if (!contextMenu.visible || !contextMenu.cardUuid) return null;
 
+    const pageIndex = pageOfCard(pages, contextMenu.cardUuid);
+    const selectPageButton = pageIndex !== -1 && (
+        <Button
+            size="sm"
+            onClick={() => {
+                selectCards(pages[pageIndex]);
+                setContextMenu({ ...contextMenu, visible: false });
+            }}
+        >
+            <Grid3x3 className="size-3 mr-1" />
+            Select Page
+        </Button>
+    );
+
     return (
         <div
             id="mobile-context-menu"
@@ -96,7 +113,6 @@ export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCar
                 setContextMenu({ ...contextMenu, visible: false })
             }
         >
-            {/* Show multi-select operations when multiple cards are selected */}
             {hasSelection && selectedCards.has(contextMenu.cardUuid) && (
                 <>
                     <Button
@@ -142,6 +158,7 @@ export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCar
                         <Settings className="size-3 mr-1" />
                         {selectedCards.size} Cards Settings
                     </Button>
+                    {selectPageButton}
                     <Button
                         size="sm"
                         color="red"
@@ -157,7 +174,6 @@ export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCar
                     </Button>
                 </>
             )}
-            {/* Single card operations */}
             {(!hasSelection || !selectedCards.has(contextMenu.cardUuid)) && (
                 <>
                     <Button
@@ -201,6 +217,7 @@ export function PageViewContextMenu({ contextMenu, setContextMenu, cards, allCar
                         <Settings className="size-3 mr-1" />
                         Settings
                     </Button>
+                    {selectPageButton}
                     <Button
                         size="sm"
                         color="red"

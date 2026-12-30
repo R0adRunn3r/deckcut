@@ -1,7 +1,3 @@
-/**
- * ColorReplaceSection - Color replacement controls
- */
-
 import { memo } from 'react';
 import { StyledSlider } from '../../common/StyledSlider';
 import { ColorPicker } from '../../common/ColorPicker';
@@ -14,7 +10,6 @@ export const ColorReplaceSection = memo(function ColorReplaceSection({
 }: SectionProps) {
     return (
         <>
-            {/* Enable Toggle */}
             <div className="mb-3">
                 <label className="flex items-center gap-3 cursor-pointer select-none">
                     <input
@@ -38,7 +33,6 @@ export const ColorReplaceSection = memo(function ColorReplaceSection({
                         value={params.colorReplaceTarget}
                         onChange={(v) => updateParam('colorReplaceTarget', v)}
                     />
-                    {/* Threshold Slider */}
                     <StyledSlider
                         label="Threshold"
                         value={params.colorReplaceThreshold}

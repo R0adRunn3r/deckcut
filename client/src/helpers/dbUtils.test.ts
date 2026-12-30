@@ -2,8 +2,14 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '@/db';
 import {
     addCards,
+    changeCardArtwork,
+    createLinkedBackCard,
+    createLinkedBackCardsBulk,
+    duplicateCard,
     rebalanceCardOrders,
 } from './dbUtils';
+import { useSettingsStore } from '@/store/settings';
+import type { CardOption } from '../../../shared/types';
 
 describe('dbUtils', () => {
 
@@ -285,6 +291,86 @@ describe('dbUtils', () => {
         expect(allCards.every(c => Number.isInteger(c.order))).toBe(true);
     });
 
+    describe('duplicateCard and the order of the cards', () => {
+        const card = (uuid: string, order: number, more: Partial<CardOption> = {}): CardOption => ({ uuid, name: uuid, order, isUserUpload: false, projectId: 'p', ...more });
+        const inOrder = async () => (await db.cards.where('projectId').equals('p').toArray()).filter((c) => !c.linkedFrontId).sort((a, b) => a.order - b.order);
+        const copyOf = async (uuid: string) => (await inOrder()).find((c) => c.name === uuid && c.uuid !== uuid)!;
+
+        it('puts the copy between the card and the next one, and leaves every other order as it is', async () => {
+            await db.cards.bulkAdd([
+                card('a', 10, { linkedBackId: 'a-back' }), card('a-back', 10, { linkedFrontId: 'a' }),
+                card('b', 20, { linkedBackId: 'b-back' }), card('b-back', 20, { linkedFrontId: 'b' }),
+            ]);
+            await duplicateCard('a');
+
+            const copy = await copyOf('a');
+            expect((await inOrder()).map((c) => [c.uuid, c.order])).toEqual([['a', 10], [copy.uuid, 15], ['b', 20]]);
+            expect((await db.cards.get(copy.linkedBackId!))?.order).toBe(15);
+            expect((await db.cards.get('a-back'))?.order).toBe(10);
+            expect((await db.cards.get('b-back'))?.order).toBe(20);
+        });
+
+        it('puts the copy of the last card after it', async () => {
+            await db.cards.bulkAdd([card('a', 10, { linkedBackId: 'a-back' }), card('a-back', 10, { linkedFrontId: 'a' })]);
+            await duplicateCard('a');
+            expect((await inOrder()).map((c) => c.uuid)).toEqual(['a', (await copyOf('a')).uuid]);
+        });
+
+        it('makes room when there is none, with every back at its front\'s order and the copy before the next card', async () => {
+            await db.cards.bulkAdd([
+                card('a', 1, { linkedBackId: 'a-back' }), card('a-back', 1, { linkedFrontId: 'a' }),
+                card('b', 1 + Number.EPSILON, { linkedBackId: 'b-back' }), card('b-back', 1 + Number.EPSILON, { linkedFrontId: 'b' }),
+                card('elsewhere', 1, { projectId: 'other' }),
+            ]);
+            await duplicateCard('a');
+
+            const fronts = await inOrder();
+            expect(fronts.map((c) => c.uuid)).toEqual(['a', (await copyOf('a')).uuid, 'b']);
+            expect(new Set(fronts.map((c) => c.order)).size).toBe(3);
+            for (const front of fronts) expect((await db.cards.get(front.linkedBackId!))?.order).toBe(front.order);
+            expect((await db.cards.get('elsewhere'))?.order).toBe(1);
+        });
+    });
+
+    it('changeCardArtwork with applyToAll changes the cards of that name in the card\'s project only', async () => {
+        const card = (uuid: string, projectId: string): CardOption => ({ uuid, name: 'Same', order: 10, isUserUpload: false, projectId, imageId: 'https://example.com/old.jpg', source: 'scryfall' });
+        await db.cards.bulkAdd([card('a', 'p'), card('b', 'p'), card('c', 'other')]);
+        await db.images.add({ id: 'https://example.com/old.jpg', refCount: 3 });
+
+        const written = await changeCardArtwork('https://example.com/old.jpg', 'https://example.com/new.jpg', card('a', 'p'), true);
+
+        expect(written.sort()).toEqual(['a', 'b']);
+        expect(await db.cards.get('c')).toEqual(card('c', 'other'));
+        expect((await db.images.get('https://example.com/old.jpg'))?.refCount).toBe(1);
+    });
+
+    describe('createLinkedBackCardsBulk on fronts that have a back', () => {
+        const OLD = 'https://example.com/old-back.jpg';
+        const NEW = 'https://example.com/new-back.jpg';
+        const uses = async (id: string) => (await db.images.get(id))?.refCount;
+        const give = (backImageId: string, ...fronts: string[]) => createLinkedBackCardsBulk(fronts.map((frontUuid) => ({ frontUuid, backImageId, backName: 'Back', options: { source: 'scryfall' as const } })));
+
+        beforeEach(async () => {
+            await addCards([{ name: 'One', isUserUpload: false }, { name: 'Two', isUserUpload: false }]);
+            await db.images.bulkAdd([{ id: OLD, refCount: 0 }, { id: NEW, refCount: 0 }]);
+            await give(OLD, ...(await db.cards.toArray()).map((c) => c.uuid));
+        });
+        const fronts = async () => (await db.cards.toArray()).filter((c) => !c.linkedFrontId).map((c) => c.uuid);
+
+        it('moves the uses from the old picture to the new one, and deletes a picture with none left', async () => {
+            const [one, two] = await fronts();
+            await give(NEW, one);
+            expect([await uses(OLD), await uses(NEW)]).toEqual([1, 1]);
+            await give(NEW, two);
+            expect([await uses(OLD), await uses(NEW)]).toEqual([undefined, 2]);
+        });
+
+        it('counts nothing for a back that keeps its picture', async () => {
+            await give(OLD, ...await fronts());
+            expect(await uses(OLD)).toBe(2);
+        });
+    });
+
     it('changeCardArtwork should handle new remote image (not in DB)', async () => {
         const blob1 = new Blob(['img1'], { type: 'image/png' });
         const { addUploadLibraryImage, addCards, changeCardArtwork } = await import('./dbUtils');
@@ -501,6 +587,104 @@ describe('dbUtils', () => {
             // Cardbacks don't have refCount
             expect((cardback as unknown as { refCount?: number }).refCount).toBeUndefined();
             expect(image?.refCount).toBe(1);
+        });
+    });
+
+    describe('the game of a card', () => {
+        const SCRYFALL = 'https://cards.scryfall.io/png/front/4/c/4cbc6901.png';
+        const TCGDEX = 'https://assets.tcgdex.net/en/base/base1/58/high.webp';
+        const MPC_FILE = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+        const UPLOAD = `${'a3f5'.repeat(16)}-std`;
+        const stored = async (name: string) => (await db.cards.toArray()).find((c) => c.name === name)!;
+
+        beforeEach(() => {
+            useSettingsStore.getState().loadProjectSettings({ activeTcg: 'pokemon' } as never);
+        });
+
+        it('a new card is of the game its picture comes from, else of the project\'s; a game it is given is kept', async () => {
+            await addCards([
+                { name: 'From the first catalogue', isUserUpload: false, imageId: SCRYFALL, source: 'scryfall' },
+                { name: 'From the community', isUserUpload: false, imageId: MPC_FILE, source: 'mpc' },
+                { name: 'From the second catalogue', isUserUpload: false, imageId: TCGDEX, source: 'tcgdex' },
+                { name: 'Uploaded', isUserUpload: true, imageId: UPLOAD, source: 'upload-library' },
+                { name: 'Not found', isUserUpload: false, lookupError: 'Card not found' },
+                { name: 'Given', isUserUpload: true, imageId: UPLOAD, source: 'upload-library', game: 'mtg' },
+            ]);
+            const games = Object.fromEntries((await db.cards.toArray()).map((c) => [c.name, c.game]));
+            expect(games).toEqual({
+                'From the first catalogue': 'mtg',
+                'From the community': 'mtg',
+                'From the second catalogue': 'pokemon',
+                'Uploaded': 'pokemon',
+                'Not found': 'pokemon',
+                'Given': 'mtg',
+            });
+        });
+
+        it('a back is of its front\'s game, also the back of a card saved before games were stored', async () => {
+            const [front] = await addCards([{ name: 'Front', isUserUpload: false, imageId: SCRYFALL, source: 'scryfall' }]);
+            await db.cards.add({ uuid: 'old-front', name: 'Old front', order: 500, isUserUpload: false, imageId: TCGDEX, source: 'scryfall' });
+            useSettingsStore.getState().loadProjectSettings({ activeTcg: 'mtg' } as never);
+
+            await createLinkedBackCard(front.uuid, 'cardback_builtin_blank', 'Back of front', { usesDefaultCardback: true });
+            await createLinkedBackCardsBulk([{ frontUuid: 'old-front', backImageId: 'cardback_builtin_blank', backName: 'Back of old', options: { usesDefaultCardback: true } }]);
+
+            expect((await stored('Back of front')).game).toBe('mtg');
+            expect((await stored('Back of old')).game).toBe('pokemon');
+            // The old front itself is not rewritten beyond its link to the back
+            expect(await db.cards.get('old-front')).toEqual({ uuid: 'old-front', name: 'Old front', order: 500, isUserUpload: false, imageId: TCGDEX, source: 'scryfall', linkedBackId: (await stored('Back of old')).uuid });
+        });
+
+        it('a copy of a card saved before games were stored says its game and its real source; the card copied is left as it was', async () => {
+            const old = { uuid: 'old', name: 'Old', order: 10, isUserUpload: false, imageId: TCGDEX, source: 'scryfall', projectId: 'p' };
+            await db.cards.add({ ...old });
+            await db.images.add({ id: TCGDEX, sourceUrl: TCGDEX, refCount: 1, source: 'scryfall' });
+            useSettingsStore.getState().loadProjectSettings({ activeTcg: 'mtg' } as never);
+
+            await duplicateCard('old');
+
+            expect(await db.cards.get('old')).toEqual(old);
+            const copy = (await db.cards.toArray()).find((c) => c.uuid !== 'old')!;
+            expect(copy).toMatchObject({ name: 'Old', game: 'pokemon', source: 'tcgdex', imageId: TCGDEX });
+        });
+
+        it('a new picture from a game\'s source makes the card that game\'s, with the real source; the picture record says the same', async () => {
+            const [card] = await addCards([{ name: 'Card', isUserUpload: false, lookupError: 'Card not found' }]);
+            expect(card.game).toBe('pokemon');
+
+            await changeCardArtwork(undefined, SCRYFALL, card, false);
+            expect(await db.cards.get(card.uuid)).toMatchObject({ imageId: SCRYFALL, source: 'scryfall', game: 'mtg' });
+            expect((await db.images.get(SCRYFALL))?.source).toBe('scryfall');
+
+            await changeCardArtwork(SCRYFALL, TCGDEX, (await db.cards.get(card.uuid))!, false);
+            expect(await db.cards.get(card.uuid)).toMatchObject({ imageId: TCGDEX, source: 'tcgdex', game: 'pokemon' });
+            expect((await db.images.get(TCGDEX))?.source).toBe('tcgdex');
+
+            await changeCardArtwork(TCGDEX, MPC_FILE, (await db.cards.get(card.uuid))!, false);
+            expect(await db.cards.get(card.uuid)).toMatchObject({ imageId: MPC_FILE, source: 'mpc', game: 'mtg' });
+        });
+
+        it('a card back or an upload as the new picture leaves the card its game, and makes an old card say it', async () => {
+            await db.cards.add({ uuid: 'old', name: 'Old', order: 10, isUserUpload: false, imageId: TCGDEX, source: 'scryfall' });
+            useSettingsStore.getState().loadProjectSettings({ activeTcg: 'mtg' } as never);
+
+            await changeCardArtwork(TCGDEX, 'cardback_builtin_blank', (await db.cards.get('old'))!, false);
+
+            expect(await db.cards.get('old')).toMatchObject({ imageId: 'cardback_builtin_blank', source: 'cardback', game: 'pokemon' });
+        });
+
+        it('a back saved before games were stored that gets another back picture is of its front\'s game, not the project\'s', async () => {
+            await db.cards.bulkAdd([
+                { uuid: 'front', name: 'Front', order: 10, isUserUpload: false, imageId: TCGDEX, source: 'scryfall', linkedBackId: 'back' },
+                { uuid: 'back', name: 'Back', order: 10, isUserUpload: false, imageId: 'cardback_builtin_mtg', source: 'cardback', linkedFrontId: 'front' },
+            ]);
+            useSettingsStore.getState().loadProjectSettings({ activeTcg: 'mtg' } as never);
+
+            await changeCardArtwork('cardback_builtin_mtg', 'cardback_builtin_blank', (await db.cards.get('back'))!, false);
+
+            expect(await db.cards.get('back')).toMatchObject({ imageId: 'cardback_builtin_blank', game: 'pokemon' });
+            // The front is not rewritten
+            expect(await db.cards.get('front')).not.toHaveProperty('game');
         });
     });
 });

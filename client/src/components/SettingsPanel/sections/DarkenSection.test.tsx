@@ -78,6 +78,12 @@ vi.mock('@/components/common/StyledSlider', () => ({
     ),
 }));
 
+// Whether MPC options apply (server reachable or MPC cards in the project), see useMpcOptionsVisible.test.ts
+const mpcVisible = vi.hoisted(() => ({ value: true }));
+vi.mock('@/hooks/useMpcOptionsVisible', () => ({
+    useMpcOptionsVisible: () => mpcVisible.value,
+}));
+
 vi.mock('@/components/CardCanvas', () => ({
     DEFAULT_RENDER_PARAMS: {
         darkenEdgeWidth: 0.15,
@@ -90,6 +96,7 @@ describe('DarkenSection', () => {
         mockState.darkenMode = DarkenMode.None;
         mockState.darkenAmount = 1.0;
         mockState.darkenAutoDetect = true;
+        mpcVisible.value = true;
     });
 
     describe('rendering', () => {
@@ -214,6 +221,25 @@ describe('DarkenSection', () => {
             render(<DarkenSection />);
             expect(screen.queryByTestId('slider-amount')).toBeNull();
             expect(screen.queryByTestId('slider-edge-width')).toBeNull();
+        });
+    });
+
+    describe('apply to', () => {
+        it('offers community pictures when their options apply, named by their group and not by a service', () => {
+            render(<DarkenSection />);
+            expect(screen.getByTestId('darken-target-mpc')).toBeDefined();
+            expect(screen.getByText('Community pictures')).toBeDefined();
+            expect(screen.getByText('Catalogue pictures')).toBeDefined();
+            expect(document.body.textContent).not.toMatch(/Scryfall|MPC/);
+        });
+
+        it('hides MPC Autofill without a server and without MPC cards, keeping the other targets', () => {
+            mpcVisible.value = false;
+            render(<DarkenSection />);
+            expect(screen.queryByTestId('darken-target-mpc')).toBeNull();
+            expect(screen.getByTestId('darken-target-scryfall')).toBeDefined();
+            expect(screen.getByTestId('darken-target-uploads')).toBeDefined();
+            expect(screen.getByTestId('darken-target-cardbacks')).toBeDefined();
         });
     });
 });

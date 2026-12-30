@@ -1,17 +1,14 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { Star } from "lucide-react";
-import { SelectDropdown, MultiSelectDropdown } from "..";
+import { SelectDropdown, SelectDropdown as MultiSelectDropdown } from "../SelectDropdown";
 import { SharedFilterLayout } from "./SharedFilterLayout";
 import { SourceFilterDropdown } from "./SourceFilterDropdown";
 import { useUserPreferencesStore, useSettingsStore } from "@/store";
 import type { MpcAutofillCard } from "@/helpers/mpcAutofillApi";
 import type { MpcFilterState } from "@/hooks/useMpcSearch";
 
-// Re-export this interface from main file, or redefine here to match
 export interface MpcFilterProps {
-    // Common
     className?: string;
-    // Specific
     mode: "mpc";
     filters: MpcFilterState;
     cards: MpcAutofillCard[];
@@ -38,7 +35,6 @@ const EMPTY_ARRAY: never[] = [];
 export function MpcFilterBar(props: MpcFilterProps) {
     const { className, cards } = props;
 
-    // --- State & Handlers ---
     const [showMinDpiDropdown, setShowMinDpiDropdown] = useState(false);
     const [showSourceDropdown, setShowSourceDropdown] = useState(false);
     const [showTagDropdown, setShowTagDropdown] = useState(false);
@@ -51,7 +47,7 @@ export function MpcFilterBar(props: MpcFilterProps) {
     const setFavoriteMpcSort = useUserPreferencesStore((s) => s.setFavoriteMpcSort);
     const setFavoriteMpcGroupBySource = useUserPreferencesStore((s) => s.setFavoriteMpcGroupBySource);
 
-    const favoriteMpcDpi = preferences?.favoriteMpcDpi || null;
+    const favoriteMpcDpi = preferences?.favoriteMpcDpi ?? null;
     const favoriteMpcSort = preferences?.favoriteMpcSort || null;
     const mpcFuzzySearch = useSettingsStore((s) => s.mpcFuzzySearch);
     const setMpcFuzzySearch = useSettingsStore((s) => s.setMpcFuzzySearch);
@@ -61,9 +57,6 @@ export function MpcFilterBar(props: MpcFilterProps) {
 
     const [recentlyUnfavoritedTags, setRecentlyUnfavoritedTags] = useState<Set<string>>(new Set());
 
-    // --- Computed Data ---
-
-    // MPC: Available Sources & Tags
     const mpcData = useMemo(() => {
         const sourcesInResults = new Set(cards.map((c) => c.sourceName));
         const allSourcesSet = new Set([
@@ -101,19 +94,15 @@ export function MpcFilterBar(props: MpcFilterProps) {
         favoriteMpcTags,
         recentlyUnfavoritedTags,
     ]);
-    // --- Stable Sort Effects ---
+    // Frozen while the dropdown is open, so its rows do not jump
     const [stableMpcTags, setStableMpcTags] = useState<
         { name: string; hasResults: boolean }[]
     >([]);
-    // Sync stable tags
     useEffect(() => {
         if (!showTagDropdown || stableMpcTags.length === 0) {
             setStableMpcTags(mpcData.allTags || []);
         }
     }, [mpcData, showTagDropdown, stableMpcTags.length]);
-
-
-    // --- Selection Helpers ---
 
     const isAllFavoritesSelected = () => {
         const { filters } = props;
@@ -145,7 +134,6 @@ export function MpcFilterBar(props: MpcFilterProps) {
 
     const handleToggleAllFavorites = () => {
         if (allFavoritesSelected) {
-            // Deselect
             props.setSourceFilters((prev) => {
                 const next = new Set(prev);
                 favoriteMpcSources.forEach((s) => next.delete(s));
@@ -156,10 +144,9 @@ export function MpcFilterBar(props: MpcFilterProps) {
                 favoriteMpcTags.forEach((t) => next.delete(t));
                 return next;
             });
-            if (favoriteMpcDpi !== 800) props.setMinDpi(800);
-            if (favoriteMpcSort !== "dpi") props.setSortBy("dpi");
+            if (favoriteMpcDpi !== null) props.setMinDpi(800);
+            if (favoriteMpcSort !== null) props.setSortBy("dpi");
         } else {
-            // Select
             if (favoriteMpcSources.length > 0) {
                 props.setSourceFilters((prev) => {
                     const next = new Set(prev);
@@ -215,7 +202,6 @@ export function MpcFilterBar(props: MpcFilterProps) {
                         props.setCollapsedSources(new Set());
                         props.setAllSourcesCollapsed(false);
                     } else {
-                        // Collapse all sources
                         const allSourceNames = props.groupedBySource
                             ? Array.from(props.groupedBySource.keys())
                             : [];
@@ -253,16 +239,12 @@ export function MpcFilterBar(props: MpcFilterProps) {
                 </div>
             }
         >
-            {/* 2. Filters */}
-
-            {/* DPI Dropdown */}
             <SelectDropdown
                 label="DPI"
                 buttonText={
                     props.filters.minDpi === 0 ? "Any" : `${props.filters.minDpi}+`
                 }
                 selectedLabel={
-                    // Note: SelectDropdown doesn't strictly require this but good for accessibility/consistency 
                     props.filters.minDpi === 0 ? "Any" : `${props.filters.minDpi}+`
                 }
                 singleSelectMode
@@ -318,7 +300,6 @@ export function MpcFilterBar(props: MpcFilterProps) {
                 onClose={() => setShowSourceDropdown(false)}
             />
 
-            {/* Tag Dropdown */}
             <MultiSelectDropdown
                 label="Tags"
                 buttonText="Any"

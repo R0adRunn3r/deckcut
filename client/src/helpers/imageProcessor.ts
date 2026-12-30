@@ -5,9 +5,19 @@ type IdleWorker = {
 
 import { CONSTANTS } from '@/constants/commonConstants';
 import { debugLog } from './debug';
+import { facePixelsAt, mayPrepareAlso } from './pdf/resolution';
 
-// Maximum total tasks in queue to prevent memory exhaustion on large imports
+/** Pixels of the card with its bleed at the requested resolution; 0 when the message lacks a size or dpi. */
+function facePixelsOf(message: WorkerMessage): number {
+  const bleedMm = (message.bleedEdgeWidth || 0) * (message.unit === "in" ? 25.4 : 1);
+  if (!(message.cardWidthMm > 0) || !(message.cardHeightMm > 0) || !(message.dpi > 0)) return 0;
+  return facePixelsAt(message.dpi, { widthMm: message.cardWidthMm + 2 * bleedMm, heightMm: message.cardHeightMm + 2 * bleedMm });
+}
+
+// Prevents memory exhaustion on large imports
 const MAX_QUEUE_SIZE = 200;
+/** Error message of a task refused because the queue is full, not because of its picture */
+export const QUEUE_FULL = 'Processing queue full, please wait for current tasks to complete';
 
 interface WorkerMessage {
   uuid: string;
@@ -15,11 +25,29 @@ interface WorkerMessage {
   bleedEdgeWidth: number;
   unit: "mm" | "in";
   apiBase: string;
+  /** Whether a Deckcut server answered at startup */
+  serverAvailable?: boolean;
+  /** Null or absent when there is no relay */
+  relayUrl?: string | null;
+  /** Bypasses cached answers: the user retries a picture that failed */
+  askAgain?: boolean;
   hasBuiltInBleed?: boolean;
-  bleedMode?: 'generate' | 'existing' | 'none';  // Per-card bleed override
-  existingBleedMm?: number;  // Amount when bleedMode is 'existing'
+  bleedMode?: 'generate' | 'existing' | 'none';
+  existingBleedMm?: number;  // Used when bleedMode is 'existing'
   dpi: number;
   darkenMode?: number;  // 0=none, 1=darken-all, 2=contrast-edges, 3=contrast-full
+  /** Default: extend. A null colour is measured from the border */
+  fill?: { type: import("@/types").BleedFill; color: string | null };
+  /** Default: bilinear */
+  resample?: import("./resample/kernel").ResampleMethod;
+  // In the message because workers cannot read the settings
+  cardWidthMm: number;
+  cardHeightMm: number;
+  cardCornerRadiusMm: number;
+  /** For a picture whose shape is not the card's; default: fill */
+  pictureFit?: import("./cardSize").PictureFit;
+  /** The user's own picture, whose transparent areas are kept; otherwise its corners and bleed are filled */
+  isPersons?: boolean;
 }
 
 export interface WorkerSuccessResponse {
@@ -30,22 +58,25 @@ export interface WorkerSuccessResponse {
   displayBlob: Blob;
   displayDpi: number;
   displayBleedWidth: number;
-  // Per-mode darkened blobs (optional - only generated modes are present)
+  // Only the darken modes that were generated are present
   exportBlobDarkenAll?: Blob;
   displayBlobDarkenAll?: Blob;
   exportBlobContrastEdges?: Blob;
   displayBlobContrastEdges?: Blob;
   exportBlobContrastFull?: Blob;
   displayBlobContrastFull?: Blob;
-  // Legacy (optional)
+  // Legacy
   exportBlobDarkened?: Blob;
   displayBlobDarkened?: Blob;
-  // For Card Editor live preview (M1.5)
-  baseDisplayBlob: Blob;  // Same as displayBlob - undarkened version for CardCanvas
-  baseExportBlob?: Blob;   // Optional - undarkened export version for CardCanvas
-  imageCacheHit?: boolean; // True if image was served from 7-day persistent cache
-  detectedHasBuiltInBleed?: boolean; // Auto-detected during processing
-  darknessFactor?: number; // Computed histogram darkness (0-1)
+  // Not darkened, for the card editor's live preview
+  baseDisplayBlob: Blob;
+  baseExportBlob?: Blob;
+  imageCacheHit?: boolean; // Served from the 7-day persistent cache
+  detectedHasBuiltInBleed?: boolean;
+  darknessFactor?: number; // 0..1
+  /** Pixel size of the source picture, as decoded */
+  sourceWidth?: number;
+  sourceHeight?: number;
   error?: undefined;
 }
 
@@ -84,15 +115,14 @@ export class ImageProcessor {
   private allWorkers: Set<Worker> = new Set();
   private idleWorkers: IdleWorker[] = [];
 
-  // Separate queues for priorities
   private highPriorityQueue: Task[] = [];
   private lowPriorityQueue: Task[] = [];
 
-  // Activity tracking for toast notifications
   private activeTaskCount = 0;
+  // Pixels being prepared now by all workers: bounds the video memory in use
+  private activePixels = 0;
   private activityCallbacks: Set<ActivityCallback> = new Set();
 
-  // Helper to get all tasks for cancellation
   private get allTasks(): Task[] {
     return [...this.highPriorityQueue, ...this.lowPriorityQueue];
   }
@@ -101,11 +131,10 @@ export class ImageProcessor {
 
 
   private constructor() {
-    // Detect Firefox - it has aggressive WebGL context limits and memory issues
+    // Firefox has low WebGL context limits and memory issues
     const isFirefox = typeof navigator !== 'undefined' && navigator.userAgent.includes('Firefox');
     const maxWorkers = isFirefox ? CONSTANTS.MAX_WORKERS_FIREFOX : CONSTANTS.MAX_WORKERS;
 
-    // Cap workers based on hardware and browser limits
     const concurrency = navigator.hardwareConcurrency || 4;
     this.baseMaxWorkers = Math.min(maxWorkers, Math.max(1, concurrency - 1));
 
@@ -116,10 +145,7 @@ export class ImageProcessor {
     ImageProcessor.instances.add(this);
   }
 
-  /**
-   * Pre-warm workers for faster first-use performance.
-   * Call this on app init to avoid cold-start latency.
-   */
+  /** Starts workers at app init to avoid cold-start latency. */
   prewarm(count: number = CONSTANTS.PREWARM_WORKER_COUNT): void {
     for (let i = 0; i < Math.min(count, this.baseMaxWorkers); i++) {
       if (this.allWorkers.size < this.baseMaxWorkers) {
@@ -141,10 +167,7 @@ export class ImageProcessor {
     this.activityCallbacks.forEach(cb => cb(isActive));
   }
 
-  /**
-   * Register a callback to be notified when processing activity starts/stops.
-   * Returns an unsubscribe function.
-   */
+  /** Called when processing starts and stops. Returns an unsubscribe function. */
   onActivityChange(callback: ActivityCallback): () => void {
     this.activityCallbacks.add(callback);
     return () => {
@@ -188,22 +211,30 @@ export class ImageProcessor {
   private returnWorkerToPool(worker: Worker) {
     const timeoutId = setTimeout(() => {
       this.terminateWorker(worker);
-    }, CONSTANTS.WORKER_IDLE_TIMEOUT_MS); // Terminate after inactivity
-
+    }, CONSTANTS.WORKER_IDLE_TIMEOUT_MS);
     this.idleWorkers.push({ worker, timeoutId });
     this.processNextTask();
   }
 
   private processNextTask() {
-    // Check high priority first
     let task = this.highPriorityQueue.shift();
 
-    // If no high priority, check low priority
     if (!task) {
       task = this.lowPriorityQueue.shift();
     }
 
     if (!task) {
+      return;
+    }
+
+    // Over the pixel limit, the task waits for a running one to finish
+    const taskPixels = facePixelsOf(task.message);
+    if (!mayPrepareAlso(this.activeTaskCount, this.activePixels, taskPixels)) {
+      if (task.priority === Priority.HIGH) {
+        this.highPriorityQueue.unshift(task);
+      } else {
+        this.lowPriorityQueue.unshift(task);
+      }
       return;
     }
 
@@ -220,28 +251,29 @@ export class ImageProcessor {
     }
 
     if (worker) {
-      const currentTask = task; // Capture for closure
+      const currentTask = task;
 
-      // Track that a task has started processing
       this.taskStarted();
+      this.activePixels += taskPixels;
 
       worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+        this.activePixels = Math.max(0, this.activePixels - taskPixels);
         this.taskCompleted();
         this.returnWorkerToPool(worker!);
         currentTask.resolve(e.data);
       };
 
       worker.onerror = (e: ErrorEvent) => {
+        this.activePixels = Math.max(0, this.activePixels - taskPixels);
         this.taskCompleted();
         console.error("Worker error, terminating:", e);
         this.terminateWorker(worker!);
         currentTask.reject(e);
-        this.processNextTask(); // Try to process another task with a new worker if available
+        this.processNextTask();
       };
 
       worker.postMessage(currentTask.message);
     } else {
-      // No worker available, put task back at the front of its respective queue
       if (task.priority === Priority.HIGH) {
         this.highPriorityQueue.unshift(task);
       } else {
@@ -252,21 +284,18 @@ export class ImageProcessor {
 
   process(message: WorkerMessage, priority: Priority = Priority.LOW): Promise<WorkerResponse> {
     return new Promise((resolve, reject) => {
-      // Check queue size limit to prevent memory exhaustion
       const totalQueued = this.highPriorityQueue.length + this.lowPriorityQueue.length;
       if (totalQueued >= MAX_QUEUE_SIZE) {
-        reject(new Error('Processing queue full, please wait for current tasks to complete'));
+        reject(new Error(QUEUE_FULL));
         return;
       }
 
       const task: Task = { message, resolve, reject, priority };
 
-      // Optimization: If promoting to HIGH, remove any pending LOW task for the same UUID
       if (priority === Priority.HIGH) {
         const existingLowIndex = this.lowPriorityQueue.findIndex(t => t.message.uuid === message.uuid);
         if (existingLowIndex > -1) {
           const [existingTask] = this.lowPriorityQueue.splice(existingLowIndex, 1);
-          // Reject the old task so it doesn't hang
           existingTask.reject(new Error("Promoted to high priority"));
         }
       }
@@ -287,8 +316,6 @@ export class ImageProcessor {
       const [task] = this.lowPriorityQueue.splice(lowIndex, 1);
       task.priority = Priority.HIGH;
       this.highPriorityQueue.push(task);
-      // Trigger processing in case a worker is free and was waiting for high priority?
-      // Actually processNextTask handles queue checking order.
     }
   }
 
@@ -318,6 +345,7 @@ export class ImageProcessor {
       this.activeTaskCount = 0;
       this.notifyActivityChange(false);
     }
+    this.activePixels = 0;
 
     this.terminateAllWorkers();
   }

@@ -1,9 +1,10 @@
 import { ImageSource } from '@/types';
 import { DarkenMode } from '../../../shared/types';
+import { pictureGroupOf } from '@/games/descriptions';
 
 /**
- * Decides what the effective global darken mode is for a specific image source.
- * It applies global darken Mode if the source toggle allows it.
+ * The global darken mode, or None when the toggle for the picture's group is off. The groups hold for
+ * every game: `applyToScryfall` is any catalogue's scans, `applyToMpc` any community's print-ready pictures.
  */
 export function getEffectiveGlobalDarkenMode(
     globalDarkenMode: typeof DarkenMode[keyof typeof DarkenMode],
@@ -15,8 +16,9 @@ export function getEffectiveGlobalDarkenMode(
 ): typeof DarkenMode[keyof typeof DarkenMode] {
     if (!globalDarkenMode || globalDarkenMode === DarkenMode.None) return DarkenMode.None;
 
-    if (source === ImageSource.Scryfall && !applyToScryfall) return DarkenMode.None;
-    if (source === ImageSource.MPC && !applyToMpc) return DarkenMode.None;
+    const group = pictureGroupOf(source);
+    if (group === "catalogue" && !applyToScryfall) return DarkenMode.None;
+    if (group === "community" && !applyToMpc) return DarkenMode.None;
     if (source === ImageSource.UploadLibrary && !applyToUploads) return DarkenMode.None;
     if (source === ImageSource.Cardback && !applyToCardbacks) return DarkenMode.None;
 

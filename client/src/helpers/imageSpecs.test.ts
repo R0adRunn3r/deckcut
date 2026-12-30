@@ -148,6 +148,13 @@ describe("imageSpecs", () => {
             expect(getExpectedBleedWidth(card, 3, settings)).toBe(3);
         });
 
+        it("keeps the card's own amount in the legacy existing mode, as the layout does", () => {
+            const card = createTestCard({ bleedMode: "existing", existingBleedMm: 2, hasBuiltInBleed: true });
+            expect(getExpectedBleedWidth(card, 3, defaultSettings)).toBe(2);
+            // Without an amount it follows the type settings, as the layout does
+            expect(getExpectedBleedWidth(createTestCard({ bleedMode: "existing", hasBuiltInBleed: true }), 3, defaultSettings)).toBe(3);
+        });
+
         it("should use noBleedTargetAmount for non-builtin-bleed cards in manual mode", () => {
             const card = createTestCard();
             const settings: GlobalSettings = {

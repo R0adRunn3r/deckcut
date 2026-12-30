@@ -29,7 +29,7 @@ const colorClasses: Record<ColorScheme, { base: string; hover: string; disabled:
     gray: {
         base: 'bg-gray-300 dark:bg-gray-600',
         hover: 'hover:bg-gray-400 dark:hover:bg-gray-500',
-        disabled: '',
+        disabled: 'disabled:opacity-60 disabled:hover:bg-gray-300 dark:disabled:hover:bg-gray-600',
         border: 'border-gray-400 dark:border-gray-500',
         activeHL: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400',
     },
@@ -49,53 +49,42 @@ export interface SplitButtonOption<T extends string> {
 }
 
 interface SplitButtonProps<T extends string> {
-    /** Main button label */
     label: string;
-    /** Current mode label (shown below main label) */
+    /** Shown below the label, e.g. the current mode */
     sublabel?: string;
-    /** Color scheme */
     color: ColorScheme;
-    /** Whether main action is disabled */
+    /** Disables the main button only, not the menu */
     disabled?: boolean;
-    /** Click handler for main button */
     onClick: () => void;
-    /** Whether dropdown is open */
     isOpen: boolean;
-    /** Toggle dropdown */
     onToggle: () => void;
-    /** Close dropdown */
     onClose: () => void;
-    /** Dropdown options */
     options: SplitButtonOption<T>[];
-    /** Current selected value */
     value: T;
-    /** Called when option is selected */
     onSelect: (value: T) => void;
-    /** Optional custom content instead of label (for file input wrapper) */
+    /** Replaces the icon, label and sublabel */
     mainContent?: ReactNode;
-    /** Use label element instead of button (for file inputs) */
+    /** Render the main button as a `<label>` for the file input named by `htmlFor` */
     asLabel?: boolean;
-    /** htmlFor attribute when asLabel is true */
     htmlFor?: string;
-    /** Font size for main label */
     labelSize?: 'sm' | 'base';
-    /** Optional icon component to display on the left */
     icon?: ElementType;
-    /** Optional extra button/action (third split) */
+    /** A third button, after the menu toggle */
     extraAction?: {
         icon: ElementType;
         onClick: () => void;
         title: string;
         disabled?: boolean;
     };
+    /** One-off actions, listed after the options below a divider */
+    menuActions?: Array<{
+        label: string;
+        description: string;
+        onSelect: () => void;
+    }>;
 }
 
-/**
- * Standardized split button with dropdown for mode selection.
- * - Main button can be disabled independently from dropdown toggle
- * - No translate on click when disabled
- * - Click-outside-to-close behavior
- */
+/** A main action with a dropdown that selects its mode. */
 export function SplitButton<T extends string>({
     label,
     sublabel,
@@ -114,6 +103,7 @@ export function SplitButton<T extends string>({
     labelSize = 'base',
     icon,
     extraAction,
+    menuActions,
 }: SplitButtonProps<T>) {
     const containerRef = useRef<HTMLDivElement>(null);
     useOnClickOutside(containerRef, useCallback(() => onClose(), [onClose]));
@@ -121,7 +111,6 @@ export function SplitButton<T extends string>({
     const colors = colorClasses[color];
     const textColor = color === 'gray' ? 'text-gray-900 dark:text-white' : 'text-white';
 
-    // Shared classes for main button/label
     const mainClasses = `
         relative flex-1 flex flex-col items-center justify-center cursor-pointer rounded-l-md
         ${colors.base} ${colors.hover} ${colors.disabled}
@@ -143,7 +132,7 @@ export function SplitButton<T extends string>({
     const labelSizeClass = labelSize === 'sm' ? 'text-sm' : 'text-base';
 
     const Icon = icon;
-    // When icon is present, add padding to shift text right to keep it visually centered
+    // Keeps the text visually centred beside the icon
     const iconOffset = Icon ? 'pl-6' : '';
 
     const content = mainContent ?? (
@@ -218,9 +207,28 @@ export function SplitButton<T extends string>({
                                 }`}
                         >
                             {option.label}
-                            <span className="block text-xs text-gray-500 dark:text-gray-400">{option.description}</span>
+                            <span className="block text-xs text-gray-500 dark:text-gray-300">{option.description}</span>
                         </button>
                     ))}
+                    {menuActions && menuActions.length > 0 && (
+                        <>
+                            <div role="separator" className="h-px bg-gray-200 dark:bg-gray-600" />
+                            {menuActions.map((action) => (
+                                <button
+                                    key={action.label}
+                                    type="button"
+                                    onClick={() => {
+                                        onClose();
+                                        action.onSelect();
+                                    }}
+                                    className="w-full text-left px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors text-gray-900 dark:text-white"
+                                >
+                                    {action.label}
+                                    <span className="block text-xs text-gray-500 dark:text-gray-300">{action.description}</span>
+                                </button>
+                            ))}
+                        </>
+                    )}
                 </div>
             )}
         </div>

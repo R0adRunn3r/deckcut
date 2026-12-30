@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { useUndoRedoStore } from "./undoRedo";
+import { useUndoRedoStore, stepsToPosition } from "./undoRedo";
 
 describe("undoRedo store", () => {
     beforeEach(() => {
@@ -243,6 +243,119 @@ describe("undoRedo store", () => {
 
             expect(useUndoRedoStore.getState().getUndoDescription()).toBeNull();
             expect(useUndoRedoStore.getState().getRedoDescription()).toBe("Delete Sol Ring");
+        });
+    });
+    describe("goTo (history jumps)", () => {
+        const log: string[] = [];
+        const record = (name: string, failUndo = false) => {
+            useUndoRedoStore.getState().pushAction({
+                type: "ADD_CARDS" as const,
+                description: name,
+                undo: vi.fn(async () => {
+                    if (failUndo) throw new Error("boom");
+                    log.push(`undo ${name}`);
+                }),
+                redo: vi.fn(async () => { log.push(`redo ${name}`); }),
+            });
+        };
+        const sizes = () => {
+            const { undoStack, redoStack } = useUndoRedoStore.getState();
+            return [undoStack.length, redoStack.length];
+        };
+
+        beforeEach(() => {
+            log.length = 0;
+        });
+
+        it("undoes several steps at once, newest first", async () => {
+            record("A"); record("B"); record("C");
+            await useUndoRedoStore.getState().goTo(1);
+            expect(log).toEqual(["undo C", "undo B"]);
+            expect(sizes()).toEqual([1, 2]);
+        });
+
+        it("goes back to the start of history", async () => {
+            record("A"); record("B");
+            await useUndoRedoStore.getState().goTo(0);
+            expect(log).toEqual(["undo B", "undo A"]);
+            expect(sizes()).toEqual([0, 2]);
+        });
+
+        it("goes forward again, oldest first, and back again", async () => {
+            record("A"); record("B"); record("C");
+            await useUndoRedoStore.getState().goTo(0);
+            log.length = 0;
+            await useUndoRedoStore.getState().goTo(2);
+            expect(log).toEqual(["redo A", "redo B"]);
+            expect(sizes()).toEqual([2, 1]);
+            expect(useUndoRedoStore.getState().getRedoDescription()).toBe("C");
+            log.length = 0;
+            await useUndoRedoStore.getState().goTo(1);
+            expect(log).toEqual(["undo B"]);
+        });
+
+        it("does nothing for the current position", async () => {
+            record("A");
+            await useUndoRedoStore.getState().goTo(1);
+            expect(log).toEqual([]);
+            expect(sizes()).toEqual([1, 0]);
+        });
+
+        it("clamps positions outside the history", async () => {
+            record("A"); record("B");
+            await useUndoRedoStore.getState().goTo(-5);
+            expect(sizes()).toEqual([0, 2]);
+            await useUndoRedoStore.getState().goTo(99);
+            expect(sizes()).toEqual([2, 0]);
+        });
+
+        it("stops at a step that fails and keeps the stacks consistent", async () => {
+            const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+            record("A", true); record("B"); record("C");
+            await useUndoRedoStore.getState().goTo(0);
+            expect(log).toEqual(["undo C", "undo B"]);
+            expect(sizes()).toEqual([1, 2]);
+            expect(useUndoRedoStore.getState().isPerformingAction).toBe(false);
+            errorSpy.mockRestore();
+        });
+
+        it("records nothing while jumping", async () => {
+            useUndoRedoStore.getState().pushAction({
+                type: "ADD_CARDS" as const,
+                description: "A",
+                undo: async () => {
+                    // An undo that triggers code which would normally record an action
+                    useUndoRedoStore.getState().pushAction({
+                        type: "CHANGE_SETTING" as const,
+                        description: "side effect",
+                        undo: async () => {},
+                        redo: async () => {},
+                    });
+                },
+                redo: async () => {},
+            });
+            await useUndoRedoStore.getState().goTo(0);
+            expect(sizes()).toEqual([0, 1]);
+        });
+
+        it("ignores a jump while another step runs", async () => {
+            record("A");
+            useUndoRedoStore.setState({ isPerformingAction: true });
+            await useUndoRedoStore.getState().goTo(0);
+            expect(log).toEqual([]);
+        });
+    });
+
+    describe("stepsToPosition", () => {
+        it("is negative to undo and positive to redo", () => {
+            expect(stepsToPosition(3, 2, 1)).toBe(-2);
+            expect(stepsToPosition(3, 2, 5)).toBe(2);
+            expect(stepsToPosition(3, 2, 3)).toBe(0);
+        });
+
+        it("clamps to the recorded range", () => {
+            expect(stepsToPosition(3, 2, -1)).toBe(-3);
+            expect(stepsToPosition(3, 2, 10)).toBe(2);
         });
     });
 });

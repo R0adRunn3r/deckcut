@@ -1,19 +1,41 @@
-import { useRef, useState } from "react";
+import { neutralButtonClass } from "@/components/common/buttonStyles";
+import { ModalBox } from "@/components/common/ModalBox";
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { Button, Modal, ModalBody, ModalHeader, Select, Textarea } from "flowbite-react";
-import { ExternalLink, Search, Sparkles } from "lucide-react";
-import { parseDeckList } from "@/helpers/importParsers";
-import { TCG_ORDER, getTcgConfig } from "@/config/tcgConfig";
+import { Button, Modal, ModalBody, ModalHeader, Textarea } from "flowbite-react";
+import { Search, Sparkles } from "lucide-react";
+import { toIntent } from "@/helpers/importParsers";
+import { gameModule, games, ownerOfPicture } from "@/games/registry";
+import { gamesInProject, projectGameOf } from "@/games/legacy";
+import { artTabOf } from "@/games/artTabs";
+import { changeGame } from "@/games/changeGame";
+import { useArtTabInUse } from "@/games/pictureSource";
 import type { ImportIntent } from "@/helpers/importParsers";
 import { addRemoteImage } from "@/helpers/dbUtils";
 import { db } from "@/db";
 import { useCardsStore, useSettingsStore, useProjectStore } from "@/store";
 import { useLoadingStore } from "@/store/loading";
-import { AdvancedSearch } from "../ArtworkModal";
+// Not from the folder's index, which would pull the artwork modal into this chunk
+import { AdvancedSearch } from "../ArtworkModal/AdvancedSearch";
 import { handleAutoImportTokens } from "@/helpers/tokenImportHelper";
 import { useToastStore } from "@/store/toast";
-import { useCardImport } from "@/hooks/useCardImport";
+import { useCardImport, type ImportReport } from "@/hooks/useCardImport";
+import { DecklistFormatHelp } from "./DecklistFormatHelp";
+import { showImportSummary } from "./importSummary";
+import { readPaste } from "./readLink";
+import { listOf } from "./listOf";
+import { unreachedStrings } from "./strings";
+import { PrintingPreferencesFields } from "./PrintingPreferencesFields";
+import { CardSizeControl } from "../CardSize/CardSizeControl";
+import { cardSizeStrings } from "../CardSize/strings";
+import { GameList } from "../Games/GameList";
+import { GameChangeNotice } from "../Games/GameChangeNotice";
+import { GameNotices } from "../Games/GameNotices";
+import { PictureFailures } from "../Games/PictureFailures";
+import { PictureSourceHeading } from "../Games/PictureSourceMenu";
+import { addCardsStrings } from "../Games/strings";
+import { useCanFetch } from "../Games/useCanFetch";
 
 type Props = {
     mobile?: boolean;
@@ -23,16 +45,35 @@ type Props = {
 
 export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props) {
     const [deckText, setDeckText] = useState("");
+    /** Message shown when the text in the box gave no cards */
+    const [boxProblem, setBoxProblem] = useState<string | null>(null);
+    const [isReadingLink, setIsReadingLink] = useState(false);
+    /** The text of the box when the running import ends; null leaves it unchanged */
+    const boxAfterImport = useRef<(report: ImportReport) => string | null>(() => "");
+    const box = useRef<HTMLTextAreaElement>(null);
+    const fetchButton = useRef<HTMLButtonElement>(null);
+    const pressedByKeyboard = useRef(false);
+    /** The box holds lines that an import left out, for the user to correct */
+    const holdsLeftOut = useRef(false);
     const tokenFetchController = useRef<AbortController | null>(null);
+    const ids = useId();
+    const gameButtonId = `${ids}-game`;
+    const gameLabelId = `${ids}-game-label`;
+    const cardSizeMenuId = `${ids}-card-size`;
+    const boxProblemId = `${ids}-box-problem`;
 
     const setLoadingTask = useLoadingStore((state) => state.setLoadingTask);
-    const preferredArtSource = useSettingsStore((s) => s.preferredArtSource);
-    const activeTcg = useSettingsStore((s) => s.activeTcg);
-    const setActiveTcg = useSettingsStore((s) => s.setActiveTcg);
+    const projectGame = useSettingsStore((s) => projectGameOf(s));
+    const game = gameModule(projectGame);
+    const { capabilities } = game;
+    const hasCardSearch = !!game.list && !!game.catalogue;
+    const canFetch = useCanFetch(projectGame);
+    const preferredArtSource = useArtTabInUse(projectGame);
     const clearAllCardsAndImages = useCardsStore((state) => state.clearAllCardsAndImages);
     const { processCards, cancel: cancelCardFetch } = useCardImport({
-        onComplete: () => {
-            setDeckText("");
+        onComplete: (report) => {
+            const text = boxAfterImport.current(report);
+            if (text !== null) setDeckText(text);
             onUploadComplete?.();
         }
     });
@@ -41,8 +82,17 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
     const [showNoTokensModal, setShowNoTokensModal] = useState(false);
     const [isAdvancedSearchOpen, setIsAdvancedSearchOpen] = useState(false);
 
-    // Check if we have cards that need tokens but don't have them
     const currentProjectId = useProjectStore((state) => state.currentProjectId);
+    const frontCardCount = useLiveQuery(async () => {
+        if (!currentProjectId) return 0;
+        return db.cards.where('projectId').equals(currentProjectId).filter((c) => !c.linkedFrontId).count();
+    }, [currentProjectId]);
+    // Tokens are offered for the project's game and for the games of its cards
+    const cardsHaveTokens = useLiveQuery(async () => {
+        if (!currentProjectId) return false;
+        const cards = await db.cards.where('projectId').equals(currentProjectId).toArray();
+        return gamesInProject(game.id, cards).some((id) => gameModule(id).capabilities.tokens);
+    }, [currentProjectId, game.id], false);
     const hasTokensToFetch = useLiveQuery(async () => {
         if (!currentProjectId) return false;
         const cards = await db.cards
@@ -54,33 +104,89 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
 
     const handleSubmit = async () => {
         const text = deckText.trim();
-        if (!text) return;
+        if (!text || isReadingLink) return;
 
-        const intents = parseDeckList(text);
+        setBoxProblem(null);
+        let isAsked = false;
+        const reading = await readPaste(text, game, () => {
+            isAsked = true;
+            setIsReadingLink(true);
+            setLoadingTask("Fetching cards");
+        });
+        if (isAsked) {
+            setIsReadingLink(false);
+            setLoadingTask(null);
+        }
+        if ("problem" in reading) {
+            setBoxProblem(reading.problem);
+            return;
+        }
 
-        const enrichedIntents = intents.map(i => ({
+        const { lines, leftOut } = reading;
+        const intents = lines.map(toIntent).map(i => ({
             ...i,
             sourcePreference: i.sourcePreference || preferredArtSource
         }));
 
-        if (!enrichedIntents.length) return;
+        if (!intents.length) {
+            showImportSummary(leftOut, []);
+            return;
+        }
+        const isWhole = ({ unreached }: ImportReport) => unreached?.lines.size === lines.length;
+        // Lines whose catalogue could not be reached stay for another try; the whole text when none was answered
+        boxAfterImport.current = (report) => {
+            if (isWhole(report)) return null;
+            const { unreached } = report;
+            const waiting = unreached ? listOf(lines.filter((line) => unreached.lines.has(line)), lines) : "";
+            return [...leftOut, ...(waiting ? [waiting] : [])].join("\n");
+        };
         onUploadComplete?.();
-        await processCards(enrichedIntents);
+        const report = await processCards(intents, { handBack: true });
+        if (!report) return;
+        holdsLeftOut.current = leftOut.length > 0 || !!report.unreached;
+        showImportSummary(leftOut, report.corrected, report.printingsNotFound, report);
+        if (report.unreached) {
+            const problem = unreachedStrings.inBox(report.unreached.message, isWhole(report));
+            setBoxProblem(problem);
+            // On mobile the box is on another tab by now
+            if (mobile) useToastStore.getState().showErrorToast(problem);
+        }
     };
 
-    const handleAddCard = async (cardName: string, mpcImageUrl?: string, specificPrint?: { set: string; number: string }) => {
-        // If MPC image URL is provided, add the card directly without Scryfall lookup
+    /**
+     * An import empties the box and disables the button, which loses keyboard focus:
+     * the effect below moves it to the box.
+     */
+    const handleFetch = async (event: MouseEvent) => {
+        // Not on mobile, where focusing the box opens the on-screen keyboard
+        pressedByKeyboard.current = event.detail === 0 && !mobile;
+        await handleSubmit();
+    };
+
+    // On every render: the box is emptied some time after the import has ended
+    useEffect(() => {
+        const button = fetchButton.current;
+        if (!pressedByKeyboard.current || !button?.disabled || deckText.trim()) return;
+        pressedByKeyboard.current = false;
+        const focused = document.activeElement;
+        // Only when the user has not moved elsewhere
+        if (!focused || focused === document.body || focused === button) box.current?.focus();
+    });
+
+    const handleAddCard = async (cardName: string, mpcImageUrl?: string, specificPrint?: { set: string; number: string; ref?: string }) => {
+        // A card added from the search must not clear lines the user still has to correct
+        boxAfterImport.current = () => (holdsLeftOut.current ? null : "");
+
+        // The picture is known: no catalogue lookup
         if (mpcImageUrl) {
             onUploadComplete?.();
 
-            // Extract base card name from MPC name (e.g., "Forest (Ukiyo)" -> "Forest")
+            // "Forest (Ukiyo)" -> "Forest"
             const baseNameMatch = cardName.match(/^([^(]+)/);
             const baseName = baseNameMatch ? baseNameMatch[1].trim() : cardName;
 
-            // Add the image directly
-            const imageId = await addRemoteImage([mpcImageUrl], 1, 'mpc');
+            const imageId = await addRemoteImage([mpcImageUrl], 1, ownerOfPicture(mpcImageUrl)?.source ?? game.sources[1]?.id ?? "");
 
-            // Add the card with the image and mark for enrichment
             const intent: ImportIntent = {
                 name: baseName,
                 quantity: 1,
@@ -100,16 +206,17 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
             set: specificPrint?.set,
             number: specificPrint?.number,
             isToken: false,
-            sourcePreference: 'scryfall' // Force Scryfall
+            sourcePreference: artTabOf(projectGame, game.sources[0]?.id),
+            // Where cards share names and versions share numbers, only the catalogue's own id is unique
+            ...(game.catalogue?.sharedNames === "ask" ? {
+                line: { raw: cardName, asked: cardName, quantity: 1, name: cardName, ...specificPrint },
+            } : {}),
         };
 
         await processCards([intent]);
     };
 
-    // --- Token Import Logic ---
-
     const handleAddTokens = async (silent: boolean = false) => {
-        // Prevent overlapping token fetches
         if (tokenFetchController.current) {
             tokenFetchController.current.abort();
         }
@@ -137,8 +244,6 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
         }
     };
 
-    // --- Clear Logic ---
-
     const handleClear = async () => {
         const count = await db.cards.count();
         if (count === 0) {
@@ -152,7 +257,6 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
     const confirmClear = async () => {
         setLoadingTask("Clearing Images");
 
-        // Cancel any active card fetching
         cancelCardFetch();
 
         if (tokenFetchController.current) {
@@ -176,95 +280,127 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
 
     return (
         <div className={`space-y-4 ${mobile ? 'landscape:flex landscape:flex-col landscape:h-full landscape:space-y-0 landscape:gap-4' : ''}`}>
-            <h6 className="font-medium dark:text-white">
-                TCG
-                <Select value={activeTcg} onChange={(e) => setActiveTcg(e.target.value)}>
-                    {TCG_ORDER.map((tcgId) => (
-                        <option key={tcgId} value={tcgId}>{getTcgConfig(tcgId).label}</option>
-                    ))}
-                </Select>
-            </h6>
-
-            <div className={`space-y-1 ${mobile ? 'landscape:flex-1 landscape:flex landscape:flex-col' : ''}`}>
-                <h6 className="font-medium dark:text-white">
-                    Add Cards (
-                    {activeTcg === 'pokemon' ? (
-                        <a href="https://tcgdex.dev" target="_blank" rel="noopener noreferrer"
-                            className="underline hover:text-blue-600 dark:hover:text-blue-400">
-                            TCGdex<ExternalLink className="inline-block size-4 ml-1" />
-                        </a>
-                    ) : preferredArtSource === 'mpc' ? (
-                        <a href="https://mpcfill.com" target="_blank" rel="noopener noreferrer"
-                            className="underline hover:text-blue-600 dark:hover:text-blue-400">
-                            MPC Autofill<ExternalLink className="inline-block size-4 ml-1" />
-                        </a>
-                    ) : (
-                        <a href="https://scryfall.com" target="_blank" rel="noopener noreferrer"
-                            className="underline hover:text-blue-600 dark:hover:text-blue-400">
-                            Scryfall<ExternalLink className="inline-block size-4 ml-1" />
-                        </a>
-                    )}
-                    )
-                </h6>
-
-                <Textarea
-                    className={`h-64 ${mobile ? 'landscape:flex-1 landscape:[&::-webkit-scrollbar]:hidden landscape:[-ms-overflow-style:none] landscape:[scrollbar-width:none]' : ''} resize-none text-base p-3`}
-                    placeholder={getTcgConfig(activeTcg).decklistPlaceholder}
-                    value={deckText}
-                    onChange={(e) => setDeckText(e.target.value)}
-                    onKeyDown={(e) => {
-                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && deckText.trim()) {
-                            e.preventDefault();
-                            handleSubmit();
-                        }
-                    }}
+            <div className="space-y-3">
+                <div>
+                    <label id={gameLabelId} htmlFor={gameButtonId} className="block font-medium dark:text-white">{cardSizeStrings.game}</label>
+                    <GameList
+                        id={gameButtonId}
+                        labelId={gameLabelId}
+                        value={projectGame}
+                        valueName={game.name}
+                        games={games()}
+                        onChange={(next) => {
+                            setBoxProblem(null);
+                            void changeGame(next);
+                        }}
+                    />
+                </div>
+                <GameChangeNotice
+                    cardCount={frontCardCount}
+                    focusAfterKeep={() => document.getElementById(cardSizeMenuId)?.focus()}
+                    focusAfterClose={() => document.getElementById(gameButtonId)?.focus()}
                 />
+                <CardSizeControl presetId={cardSizeMenuId} />
             </div>
 
+            {hasCardSearch && game.list ? (
+                <div className={`space-y-1 ${mobile ? 'landscape:flex-1 landscape:flex landscape:flex-col' : ''}`}>
+                    <PictureSourceHeading game={projectGame}>
+                        <h6 className="font-medium dark:text-white">{addCardsStrings.heading}</h6>
+                    </PictureSourceHeading>
+                    <GameNotices game={game} />
+                    <PictureFailures />
+
+                    <Textarea
+                        ref={box}
+                        aria-label="Decklist"
+                        className={`h-52 ${mobile ? 'landscape:flex-1 landscape:[&::-webkit-scrollbar]:hidden landscape:[-ms-overflow-style:none] landscape:[scrollbar-width:none]' : ''} resize-none text-base p-3`}
+                        placeholder={game.list.placeholder || addCardsStrings.placeholder}
+                        value={deckText}
+                        aria-invalid={boxProblem ? true : undefined}
+                        aria-describedby={boxProblem ? boxProblemId : undefined}
+                        onChange={(e) => {
+                            setDeckText(e.target.value);
+                            setBoxProblem(null);
+                            if (!e.target.value.trim()) holdsLeftOut.current = false;
+                        }}
+                        onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && deckText.trim() && canFetch) {
+                                e.preventDefault();
+                                handleSubmit();
+                            }
+                        }}
+                    />
+                    {boxProblem && (
+                        <p id={boxProblemId} role="alert" className="text-sm text-red-600 dark:text-red-400">{boxProblem}</p>
+                    )}
+                    {game.list.formats.length > 0 && (
+                        <DecklistFormatHelp formats={game.list.formats} languageHelp={capabilities.languageHelp} />
+                    )}
+                </div>
+            ) : (
+                <div className="space-y-1">
+                    <h6 className="font-medium dark:text-white">{addCardsStrings.heading}</h6>
+                    <PictureFailures />
+                    <p className="text-sm text-gray-600 dark:text-gray-300">{addCardsStrings.noSearch}</p>
+                </div>
+            )}
+
+            {hasCardSearch && capabilities.printingOptions.length > 0 && (
+                <PrintingPreferencesFields options={capabilities.printingOptions} mobile={mobile} />
+            )}
 
             <div className="flex flex-col gap-3">
-                <Button color="blue" size="lg" onClick={handleSubmit} disabled={!deckText.trim()}>
-                    Fetch Cards
-                </Button>
+                {hasCardSearch && (
+                    <Button color="blue" size="lg" ref={fetchButton} onClick={handleFetch} disabled={!deckText.trim() || !canFetch || isReadingLink}>
+                        Fetch Cards
+                    </Button>
+                )}
                 <Button
                     color="red"
+                    outline
                     size="lg"
                     onClick={handleClear}
                     disabled={cardCount === 0}
                 >
                     Clear Cards
                 </Button>
-                <Button
-                    color="indigo"
-                    size="lg"
-                    onClick={() => setIsAdvancedSearchOpen(true)}
-                >
-                    <Search className="w-5 h-5 mr-2" />
-                    Advanced Search
-                </Button>
-                <Button
-                    color="purple"
-                    size="lg"
-                    onClick={() => handleAddTokens()}
-                    disabled={!hasTokensToFetch}
-                >
-                    <Sparkles className="w-5 h-5 mr-2" />
-                    Add Associated Tokens
-                </Button>
+                {game.catalogue?.search && (
+                    <Button
+                        color="light"
+                        className={neutralButtonClass}
+                        size="lg"
+                        onClick={() => setIsAdvancedSearchOpen(true)}
+                        disabled={!canFetch}
+                    >
+                        <Search className="w-5 h-5 mr-2" />
+                        Advanced Search
+                    </Button>
+                )}
+                {(capabilities.tokens || cardsHaveTokens) && (
+                    <Button
+                        color="light"
+                        className={neutralButtonClass}
+                        size="lg"
+                        onClick={() => handleAddTokens()}
+                        disabled={!hasTokensToFetch}
+                    >
+                        <Sparkles className="w-5 h-5 mr-2" />
+                        Add Associated Tokens
+                    </Button>
+                )}
             </div>
 
-            {/* Advanced Search Modal */}
-            {isAdvancedSearchOpen && (
+            {isAdvancedSearchOpen && game.catalogue?.search && (
                 <AdvancedSearch
                     isOpen={isAdvancedSearchOpen}
                     onClose={() => setIsAdvancedSearchOpen(false)}
                     onSelectCard={handleAddCard}
                     keepOpenOnAdd={true}
-                    initialSource={activeTcg === 'pokemon' ? 'scryfall' : preferredArtSource}
+                    initialSource={preferredArtSource}
                 />
             )}
 
-            {/* No Tokens Found Modal */}
             <Modal
                 show={showNoTokensModal}
                 onClose={() => setShowNoTokensModal(false)}
@@ -273,7 +409,7 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
             >
                 <ModalHeader>No Tokens Found</ModalHeader>
                 <ModalBody>
-                    <p className="text-base text-gray-500 dark:text-gray-400">
+                    <p className="text-base text-gray-500 dark:text-gray-300">
                         No new tokens were found. Either your cards don&apos;t have associated tokens, or all tokens are already in your collection.
                     </p>
                     <div className="flex justify-end mt-4">
@@ -287,10 +423,9 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
                 </ModalBody>
             </Modal>
 
-            {/* Clear Confirm Modal */}
             {showClearConfirmModal && createPortal(
                 <div className="fixed inset-0 z-100 bg-gray-900/50 flex items-center justify-center">
-                    <div className="bg-white dark:bg-gray-800 p-6 rounded shadow-md w-96 text-center">
+                    <ModalBox label="Confirm Clear Cards" onClose={() => setShowClearConfirmModal(false)} className="bg-white dark:bg-gray-800 p-6 rounded shadow-md w-96 text-center">
                         <div className="mb-4 text-lg font-semibold text-gray-800 dark:text-white">
                             Confirm Clear Cards
                         </div>
@@ -313,7 +448,7 @@ export function DecklistUploader({ mobile, cardCount, onUploadComplete }: Props)
                                 No, cancel
                             </Button>
                         </div>
-                    </div>
+                    </ModalBox>
                 </div>,
                 document.body
             )}

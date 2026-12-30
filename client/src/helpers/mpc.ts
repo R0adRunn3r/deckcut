@@ -12,7 +12,7 @@ export function inferCardNameFromFilename(filename: string): string {
 
 export function getMpcImageUrl(frontId?: string | null, size: "small" | "large" | "full" = "full"): string | null {
   if (!frontId) return null;
-  // Omit size param when "full" to maintain cache compatibility with legacy URLs
+  // "full" has no size parameter, to match the cache keys of legacy URLs
   const sizeParam = size === "full" ? "" : `&size=${size}`;
   return `${API_BASE}/api/cards/images/mpc?id=${encodeURIComponent(frontId)}${sizeParam}`;
 }

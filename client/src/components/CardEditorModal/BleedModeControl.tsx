@@ -8,24 +8,23 @@ interface BleedModeControlProps<T extends string> {
     mode: T;
     onModeChange: (mode: T) => void;
 
-    // Default Option
     defaultLabel?: ReactNode;
 
-    // Manual Option
     amount: number;
+    manualLabel?: ReactNode;
     onAmountChange: (val: number) => void;
 
-    // None Option (Optional)
     showNone?: boolean;
     noneLabel?: string;
 
-    // Specific mode values
-    // We use casting in the component to allow these to match T, 
-    // or the user must pass values that match T.
+    // The values of T for each option; required when T does not contain 'global', 'manual' and 'none'
     valueDefault?: T;
     valueManual?: T;
     valueNone?: T;
 }
+
+/** Unchecked radios stay visible on the dark panel */
+const radioClass = "border-gray-400 dark:border-gray-400";
 
 export function BleedModeControl<T extends string>({
     idPrefix,
@@ -34,23 +33,19 @@ export function BleedModeControl<T extends string>({
     onModeChange,
     defaultLabel = 'Use Global Bleed Width',
     amount,
+    manualLabel = 'Override',
     onAmountChange,
     showNone = true,
     noneLabel = 'No Bleed',
-    // We default to strings that might not match T, so we need to be careful.
-    // However, if T is proper, these defaults might be invalid if we strictly type them as T in the destructuring default.
-    // But since we can't easily default generic values, we will use 'as T' for the defaults or rely on the user passing them if T is strict.
-    // Actually, to keep it simple and robust, let's require the user to align these if they differ from standard 'global'/'manual'/'none'.
-    // But commonly they are used. Let's type them as T and cast the defaults.
     valueDefault = 'global' as T,
     valueManual = 'manual' as T,
     valueNone = 'none' as T
 }: BleedModeControlProps<T>) {
     return (
         <div className="flex flex-col gap-2">
-            {/* Default */}
             <div className="flex items-center gap-2">
                 <Radio
+                    className={radioClass}
                     id={`${idPrefix}-default`}
                     name={groupName}
                     checked={mode === valueDefault}
@@ -61,15 +56,15 @@ export function BleedModeControl<T extends string>({
                 </Label>
             </div>
 
-            {/* Manual / Override */}
             <div className="flex items-center gap-2">
                 <Radio
+                    className={radioClass}
                     id={`${idPrefix}-manual`}
                     name={groupName}
                     checked={mode === valueManual}
                     onChange={() => onModeChange(valueManual)}
                 />
-                <Label htmlFor={`${idPrefix}-manual`}>Override</Label>
+                <Label htmlFor={`${idPrefix}-manual`}>{manualLabel}</Label>
             </div>
 
             {mode === valueManual && (
@@ -81,10 +76,10 @@ export function BleedModeControl<T extends string>({
                 </div>
             )}
 
-            {/* None */}
             {showNone && (
                 <div className="flex items-center gap-2">
                     <Radio
+                        className={radioClass}
                         id={`${idPrefix}-none`}
                         name={groupName}
                         checked={mode === valueNone}

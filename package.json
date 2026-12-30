@@ -1,7 +1,12 @@
 {
-  "name": "mtg-proxy-builder",
-  "version": "1.0.0",
-  "description": "Proxxied",
+  "name": "deckcut",
+  "version": "0.1.0",
+  "description": "Lay out game cards on print sheets and export print-ready PDFs, in the browser.",
+  "homepage": "https://deckcut.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/R0adRunn3r/deckcut.git"
+  },
   "main": "electron/dist/main.js",
   "private": true,
   "bin": {
@@ -19,6 +24,10 @@
     "release:major": "node scripts/release.mjs --major",
     "release:promote": "node scripts/release.mjs --promote-stable",
     "release:revert": "node scripts/release.mjs --revert",
+    "relay:rules": "cross-env UPDATE_RELAY_RULES=1 npm run test --prefix client -- src/games/relayRules.test.ts",
+    "relay:local": "tsx relay/local.ts",
+    "deploy:site": "npm run build --prefix client && wrangler deploy --config wrangler.jsonc",
+    "deploy:relay": "npm run relay:rules && wrangler deploy --config relay/wrangler.toml",
     "test": "vitest run"
   },
   "devDependencies": {
@@ -35,8 +44,8 @@
     "wait-on": "^9.0.3"
   },
   "build": {
-    "appId": "com.proxiesathome.app",
-    "productName": "Proxxied",
+    "appId": "com.deckcut.app",
+    "productName": "Deckcut",
     "asar": true,
     "directories": {
       "output": "dist-app"
@@ -44,8 +53,8 @@
     "artifactName": "${productName}-Setup-${version}.${ext}",
     "publish": {
       "provider": "github",
-      "owner": "kclipsto",
-      "repo": "proxies-at-home"
+      "owner": "R0adRunn3r",
+      "repo": "deckcut"
     },
     "extraResources": [
       {
@@ -89,8 +98,8 @@
     }
   },
   "keywords": [],
-  "author": "kclipsto <kclipsto@users.noreply.github.com>",
-  "license": "ISC",
+  "author": "The Deckcut contributors",
+  "license": "AGPL-3.0-or-later",
   "type": "commonjs",
   "dependencies": {
     "@babel/preset-env": "^7.28.5",
@@ -107,7 +116,6 @@
     "@vitejs/plugin-react": "^5.1.2",
     "@vitest/coverage-v8": "^4.0.16",
     "axios": "^1.11.0",
-    "axios-retry": "^4.5.0",
     "bottleneck": "^2.19.5",
     "canvas": "^3.2.0",
     "cheerio": "^1.1.2",

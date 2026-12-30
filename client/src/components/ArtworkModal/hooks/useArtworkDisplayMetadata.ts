@@ -1,19 +1,23 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/db";
 import {
-    getFaceNamesFromPrints,
     computeTabLabels,
     getCurrentCardFace,
 } from "@/helpers/dfcHelpers";
-import { extractMpcIdentifierFromImageId } from "@/helpers/mpcAutofillApi";
-import { type ScryfallCard, type CardOption, ImageSource } from "../../../../../shared/types";
+import { type CardOption, ImageSource } from "../../../../../shared/types";
 import type { ArtSource } from "../../common/ArtSourceToggle";
-import type { PrintInfo } from "@/types";
 import type { Image, Cardback } from "@/db";
+import { gameModule } from "@/games/registry";
+import { ownerOfPicture } from "@/games/descriptions";
+import { artTabOf, SECOND_TAB } from "@/games/artTabs";
+import { gameOfCard, projectGameOf } from "@/games/legacy";
+import { pictureOf } from "@/games/shared/transfer";
+import { askedOf, useCataloguePrintings } from "@/hooks/useCataloguePrintings";
+import { useSettingsStore } from "@/store/settings";
+import type { ArtPreview } from "./useArtworkSearch";
 
 interface PrefetchedData {
-    cachedCardPrints: PrintInfo[] | null | undefined;
     imageObject: Image | Cardback | null | undefined;
     linkedBackCard: CardOption | null | undefined;
 }
@@ -24,7 +28,7 @@ interface UseArtworkDisplayMetadataProps {
     initialFace: "front" | "back";
     selectedFace: "front" | "back";
     prefetchedData: PrefetchedData;
-    previewCardData: ScryfallCard | null;
+    preview: ArtPreview | null;
     selectedArtState: { cardUuid: string; artId: string } | null;
     setArtSource: (source: ArtSource) => void;
     setSelectedFace: (face: "front" | "back") => void;
@@ -36,7 +40,7 @@ export function useArtworkDisplayMetadata({
     initialFace,
     selectedFace,
     prefetchedData,
-    previewCardData,
+    preview,
     selectedArtState,
     setArtSource,
     setSelectedFace,
@@ -46,11 +50,9 @@ export function useArtworkDisplayMetadata({
             modalCard?.linkedBackId ? db.cards.get(modalCard.linkedBackId) : undefined,
         [modalCard?.linkedBackId]
     );
-    const linkedBackCard =
-        prefetchedData?.linkedBackCard !== undefined &&
-            modalCard?.linkedBackId === prefetchedData?.linkedBackCard?.uuid
-            ? prefetchedData?.linkedBackCard || undefined
-            : linkedBackCardLive;
+    // The prefetched back stands in until the live query answers
+    const linkedBackCard = [linkedBackCardLive, prefetchedData?.linkedBackCard]
+        .find((back) => !!back && back.uuid === modalCard?.linkedBackId) || undefined;
 
     const hasUploadLibraryItems = useLiveQuery(
         () => db.user_images.count().then((c) => c > 0),
@@ -58,40 +60,54 @@ export function useArtworkDisplayMetadata({
         false
     );
 
-    const autoMpcSetForBackCardId = useRef<string | undefined>(undefined);
+    const projectGame = useSettingsStore((state) => projectGameOf(state));
+
+    // Opens the second source's tab, once, for a back whose picture comes from it
+    const autoSecondTabForBackImageId = useRef<string | undefined>(undefined);
     useEffect(() => {
-        if (selectedFace === "back" && linkedBackCard?.imageId) {
-            if (autoMpcSetForBackCardId.current !== linkedBackCard.imageId) {
-                if (extractMpcIdentifierFromImageId(linkedBackCard.imageId)) {
-                    setArtSource("mpc");
-                    autoMpcSetForBackCardId.current = linkedBackCard.imageId;
+        if (selectedFace === "back" && linkedBackCard?.imageId && modalCard) {
+            if (autoSecondTabForBackImageId.current !== linkedBackCard.imageId) {
+                const game = gameOfCard(modalCard, projectGame);
+                if (artTabOf(game, ownerOfPicture(linkedBackCard.imageId)?.source) === SECOND_TAB) {
+                    setArtSource(SECOND_TAB);
+                    autoSecondTabForBackImageId.current = linkedBackCard.imageId;
                 }
             }
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedFace, linkedBackCard?.imageId, setArtSource]);
 
     const activeCard =
         selectedFace === "back" && linkedBackCard ? linkedBackCard : modalCard;
 
-    const imageObjectLive =
-        useLiveQuery(async () => {
-            if (!activeCard?.imageId) return undefined;
-            const img = await db.images.get(activeCard.imageId);
+    const previewPrint = preview && preview.cardUuid === activeCard?.uuid ? preview.print : null;
+    const previewPicture = useMemo(
+        () => (previewPrint ? pictureOf(gameModule(previewPrint.ref.game), previewPrint, "full", preview?.face ?? 0) : undefined),
+        [previewPrint, preview?.face]
+    );
+
+    // Read with the id it was asked for, so that "no record yet" (a project just opened) counts as an answer
+    // and the modal does not stay on the previous card
+    const imageRead =
+        useLiveQuery(async (): Promise<{ of: string; image: Image | Cardback | null } | undefined> => {
+            const imageId = activeCard?.imageId;
+            if (!imageId) return undefined;
+            const img = await db.images.get(imageId);
             if (img && (img.displayBlob || img.originalBlob)) {
-                return img;
+                return { of: imageId, image: img };
             }
-            if (activeCard.source === ImageSource.Cardback || activeCard.imageId.startsWith('cardback_')) {
-                const cb = await db.cardbacks.get(activeCard.imageId);
+            if (activeCard.source === ImageSource.Cardback || imageId.startsWith('cardback_')) {
+                const cb = await db.cardbacks.get(imageId);
                 if (cb) {
-                    return img ? { ...cb, ...img } as typeof img : cb;
+                    return { of: imageId, image: img ? { ...cb, ...img } as typeof img : cb };
                 }
             }
-            return img;
-        }, [activeCard?.imageId]) || null;
+            return { of: imageId, image: img ?? null };
+        }, [activeCard?.imageId]);
     const imageObject =
         prefetchedData?.imageObject !== undefined
             ? prefetchedData?.imageObject
-            : imageObjectLive;
+            : imageRead?.of === activeCard?.imageId ? imageRead?.image ?? null : null;
 
     const previousBlobRef = useRef<Blob | null>(null);
     const previousUrlRef = useRef<string | null>(null);
@@ -125,47 +141,19 @@ export function useArtworkDisplayMetadata({
             : null;
     const effectiveArtId = selectedArtId ?? cardImageId;
 
-    const displayName = previewCardData?.name || activeCard?.name;
-
-    const displayImageUrls = useMemo(() => {
-        return (
-            previewCardData?.imageUrls ||
-            (imageObject && "imageUrls" in imageObject
-                ? imageObject.imageUrls
-                : undefined)
-        );
-    }, [previewCardData?.imageUrls, imageObject]);
+    const displayName = previewPrint?.name || activeCard?.name;
 
     const isImageObjectReady =
-        imageObject &&
-        ("id" in imageObject ? imageObject.id === activeCard?.imageId : true);
-
-    const cachedCardPrintsLive = useLiveQuery(
-        async () => {
-            if (!modalCard?.name) return null;
-            const entry = await db.cardMetadataCache
-                .where("name")
-                .equals(modalCard.name)
-                .first();
-            return entry?.hasFullPrints ? entry.data.prints : null;
-        },
-        [modalCard?.name]
-    );
-    const cachedCardPrints =
-        prefetchedData?.cachedCardPrints !== undefined
-            ? prefetchedData?.cachedCardPrints
-            : cachedCardPrintsLive;
+        (imageRead?.of === activeCard?.imageId) ||
+        (!!imageObject && "id" in imageObject && imageObject.id === activeCard?.imageId);
 
     const isDataReady =
-        (!activeCard?.imageId || !!previewCardData || !!isImageObjectReady) &&
-        cachedCardPrints !== undefined;
+        !activeCard?.imageId || !!previewPrint || isImageObjectReady;
 
-    const displayPrints =
-        previewCardData?.prints ?? (cachedCardPrints || undefined);
     const displaySelectedArtId =
-        previewCardData?.imageUrls?.[0] || effectiveArtId;
+        previewPicture || effectiveArtId;
     const finalProcessedDisplayUrl =
-        !previewCardData && effectiveArtId === cardImageId
+        !previewPrint && effectiveArtId === cardImageId
             ? processedDisplayUrl
             : null;
 
@@ -175,10 +163,8 @@ export function useArtworkDisplayMetadata({
             linkedBackCard,
             selectedFace,
             isDFC: false,
-            previewCardData,
+            previewPrint,
             displayName,
-            displayImageUrls,
-            displayPrints,
             displaySelectedArtId,
             finalProcessedDisplayUrl,
             displayBleedWidth: imageObject?.displayBleedWidth,
@@ -188,10 +174,8 @@ export function useArtworkDisplayMetadata({
             modalCard,
             linkedBackCard,
             selectedFace,
-            previewCardData,
+            previewPrint,
             displayName,
-            displayImageUrls,
-            displayPrints,
             displaySelectedArtId,
             finalProcessedDisplayUrl,
             imageObject,
@@ -209,9 +193,31 @@ export function useArtworkDisplayMetadata({
 
     const propsToRender = isDataReady ? currentRenderProps : frozenProps;
 
+    // Whether the card has two faces is known from its printings: those of the pending replacement, else of the game's catalogue
+    const shownCard = propsToRender.modalCard;
+    const shownGame = shownCard ? gameOfCard(shownCard, projectGame) : projectGame;
+    const twoFacedGame = gameModule(shownGame).capabilities.twoFaced;
+    const shownPreview = propsToRender.previewPrint;
+    const cardPrintings = useCataloguePrintings(
+        shownGame,
+        shownCard?.name ?? "",
+        isModalOpen && twoFacedGame,
+        askedOf(shownCard)
+    );
+    /** The faces of the stored card: those of its first printing with a picture for each */
+    const ownFaceNames = useMemo(() => {
+        // Candidates of an ambiguous name say nothing about the card's faces
+        if (!twoFacedGame || cardPrintings.choice) return [];
+        const twoFaced = cardPrintings.prints.find((print) => (print.faces?.length ?? 0) > 1 && (print.pictures?.length ?? 0) > 1);
+        return twoFaced?.faces?.map((face) => face.name) ?? [];
+    }, [twoFacedGame, cardPrintings.prints, cardPrintings.choice]);
+    // While a front is being replaced, the faces are the new card's; replacing a back does not change them
+    const newFront = shownPreview && propsToRender.activeCard?.uuid === shownCard?.uuid ? shownPreview : null;
     const faceNames = useMemo(
-        () => getFaceNamesFromPrints(propsToRender.displayPrints),
-        [propsToRender.displayPrints]
+        () => (newFront
+            ? newFront.faces && newFront.faces.length > 1 && (newFront.pictures?.length ?? 0) > 1 ? newFront.faces.map((face) => face.name) : []
+            : ownFaceNames),
+        [newFront, ownFaceNames]
     );
 
     const isUsingCardbackLibrary = propsToRender.linkedBackCard?.imageId
@@ -220,15 +226,14 @@ export function useArtworkDisplayMetadata({
 
     const isDFC = faceNames.length > 1;
 
-    propsToRender.isDFC = isDFC; // Used internally and passed back
+    propsToRender.isDFC = isDFC;
 
     const dfcBackFaceName = faceNames[1] || null;
 
+    // Offered wherever the back's own pictures are listed: for a back that has one, and always for a two-faced card
     const showCardbackButton =
         selectedFace === 'back' &&
-        !isDFC &&
-        !!propsToRender.linkedBackCard &&
-        !isUsingCardbackLibrary;
+        (isDFC || (!!propsToRender.linkedBackCard && !isUsingCardbackLibrary));
 
     const isUploadLibraryItem = !!propsToRender.activeCard?.isUserUpload;
 
@@ -242,7 +247,11 @@ export function useArtworkDisplayMetadata({
         [faceNames, propsToRender.modalCard?.name, propsToRender.linkedBackCard?.name]
     );
 
-    const hasAutoSelectedFace = useRef(false);
+    /** The card whose face is settled, by the user or once automatically */
+    const faceSettledFor = useRef<string | null>(null);
+    const faceChosen = useCallback(() => {
+        faceSettledFor.current = modalCard?.uuid ?? null;
+    }, [modalCard?.uuid]);
     const currentCardFace = useMemo(
         () =>
             getCurrentCardFace(
@@ -253,23 +262,17 @@ export function useArtworkDisplayMetadata({
         [isDFC, dfcBackFaceName, propsToRender.modalCard?.name]
     );
 
-    useEffect(() => {
-        if (
-            isModalOpen &&
-            isDFC &&
-            !hasAutoSelectedFace.current &&
-            initialFace !== "back"
-        ) {
-            setSelectedFace(currentCardFace);
-            hasAutoSelectedFace.current = true;
-        }
-    }, [isModalOpen, isDFC, currentCardFace, initialFace, setSelectedFace]);
-
+    // A card named after its second face opens on that face: once per card, and never after the user has chosen one
+    const shownUuid = propsToRender.modalCard?.uuid;
     useEffect(() => {
         if (!isModalOpen) {
-            hasAutoSelectedFace.current = false;
+            faceSettledFor.current = null;
+            return;
         }
-    }, [isModalOpen]);
+        if (!isDFC || !shownUuid || shownUuid !== modalCard?.uuid || faceSettledFor.current === shownUuid) return;
+        faceSettledFor.current = shownUuid;
+        if (initialFace !== "back" && currentCardFace === "back") setSelectedFace("back");
+    }, [isModalOpen, isDFC, shownUuid, modalCard?.uuid, currentCardFace, initialFace, setSelectedFace]);
 
     return {
         propsToRender,
@@ -278,5 +281,7 @@ export function useArtworkDisplayMetadata({
         showCardbackButton,
         isUploadLibraryItem,
         hasUploadLibraryItems,
+        secondFaceName: ownFaceNames[1] ?? null,
+        faceChosen,
     };
 }

@@ -18,7 +18,6 @@ interface ArtworkModalHeaderProps {
     selectedFace: "front" | "back";
     onFaceTabChange: (face: "front" | "back") => void;
     tabLabels: { front: string; back: string };
-    showCardbackButton: boolean;
     showCardbackLibrary: boolean;
     setShowCardbackLibrary: (show: boolean) => void;
     previewCardData: unknown;
@@ -36,21 +35,11 @@ interface ArtworkModalHeaderProps {
     artSource: ArtSource;
     setArtSource: (source: ArtSource) => void;
     hasUploadLibraryItems: boolean;
+    cardGame?: string;
     canGoPrev: boolean;
     canGoNext: boolean;
     onPrev: () => void;
     onNext: () => void;
-}
-
-function CardbackIcon() {
-    return (
-        <svg className="h-5 w-4" viewBox="0 0 50 70" fill="none">
-            <rect x="0" y="0" width="50" height="70" rx="4" fill="#1a1a1a" />
-            <rect x="3" y="3" width="44" height="64" rx="2" fill="#8B6914" />
-            <ellipse cx="25" cy="35" rx="17" ry="24" fill="#4A5899" />
-            <ellipse cx="25" cy="35" rx="14" ry="20" fill="#C4956A" />
-        </svg>
-    );
 }
 
 export function ArtworkModalNavigationArrows({
@@ -66,23 +55,56 @@ export function ArtworkModalNavigationArrows({
         <>
             {canGoPrev && (
                 <button
+                    data-window-part=""
                     onClick={onPrev}
-                    className="fixed left-2 top-1/2 -translate-y-1/2 z-100001 p-3 rounded-full bg-black/30 hover:bg-black/70 text-white/60 hover:text-white transition-all duration-200"
+                    className="fixed left-2 top-1/2 -translate-y-1/2 z-100001 max-lg:hidden p-3 rounded-full bg-black/30 hover:bg-black/70 text-white/60 hover:text-white transition-all duration-200"
                     title="Previous card (Ctrl+←)"
+                    aria-label="Previous card"
                 >
                     <ChevronLeft className="w-8 h-8" />
                 </button>
             )}
             {canGoNext && (
                 <button
+                    data-window-part=""
                     onClick={onNext}
-                    className="fixed right-2 top-1/2 -translate-y-1/2 z-100001 p-3 rounded-full bg-black/30 hover:bg-black/70 text-white/60 hover:text-white transition-all duration-200"
+                    className="fixed right-2 top-1/2 -translate-y-1/2 z-100001 max-lg:hidden p-3 rounded-full bg-black/30 hover:bg-black/70 text-white/60 hover:text-white transition-all duration-200"
                     title="Next card (Ctrl+→)"
+                    aria-label="Next card"
                 >
                     <ChevronRight className="w-8 h-8" />
                 </button>
             )}
         </>
+    );
+}
+
+/**
+ * Previous and next card in the modal's header, for screens under 1024 px, where the arrows at the sides
+ * would cover the content. Touch targets are 44 px.
+ */
+export function ArtworkModalCardNav({
+    modalIndex,
+    allCardsLength,
+    onPrev,
+    onNext,
+    vertical = false,
+}: Pick<ArtworkModalHeaderProps, "modalIndex" | "allCardsLength" | "onPrev" | "onNext"> & { vertical?: boolean }) {
+    if (modalIndex === null || allCardsLength < 2) return null;
+    const button = "inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-600 dark:hover:text-white focus:outline-none focus-visible:outline-2 focus-visible:outline-blue-500 dark:focus-visible:outline-blue-400";
+    return (
+        <div role="group" aria-label="Cards" className={`flex items-center ${vertical ? "flex-col" : ""}`}>
+            <button type="button" aria-label="Previous card" className={button} onClick={onPrev}>
+                <ChevronLeft className="size-5" aria-hidden="true" />
+            </button>
+            <span className="min-w-12 text-center text-xs font-medium whitespace-nowrap text-gray-700 tabular-nums dark:text-gray-200">
+                <span className="sr-only">Card </span>
+                {`${modalIndex + 1} of ${allCardsLength}`}
+            </span>
+            <button type="button" aria-label="Next card" className={button} onClick={onNext}>
+                <ChevronRight className="size-5" aria-hidden="true" />
+            </button>
+        </div>
     );
 }
 
@@ -105,21 +127,23 @@ export function ArtworkModalSidebarHeader({
     artSource,
     setArtSource,
     hasUploadLibraryItems,
+    cardGame,
+    onPrev,
+    onNext,
 }: Omit<
     ArtworkModalHeaderProps,
     | "setActiveTab"
     | "selectedFace"
     | "onFaceTabChange"
     | "tabLabels"
-    | "showCardbackButton"
     | "canGoPrev"
     | "canGoNext"
-    | "onPrev"
-    | "onNext"
 >) {
     return (
         <div className="landscape-sidebar-header border-b border-gray-200 dark:border-gray-600 max-lg:portrait:hidden">
             <button
+                type="button"
+                aria-label="Close"
                 onClick={onClose}
                 className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors lg:order-last"
             >
@@ -129,6 +153,7 @@ export function ArtworkModalSidebarHeader({
                 {(previewCardData || showCardbackLibrary) && (
                     <Button
                         size="sm"
+                        aria-label={previewCardData ? "Back" : "Back to the artwork"}
                         onClick={() =>
                             previewCardData
                                 ? setPreviewCardData(null)
@@ -153,6 +178,7 @@ export function ArtworkModalSidebarHeader({
                                     if (e.key === "Enter") {
                                         onSaveName();
                                     } else if (e.key === "Escape") {
+                                        e.stopPropagation(); // the modal stays open
                                         setIsEditingName(false);
                                     }
                                 }}
@@ -188,7 +214,7 @@ export function ArtworkModalSidebarHeader({
                                         {modalIndex + 1}
                                     </span>
                                     <span className="w-px h-full bg-gray-300 dark:bg-gray-500" />
-                                    <span className="h-full flex items-center px-2 text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-600">
+                                    <span className="h-full flex items-center px-2 text-gray-500 dark:text-gray-300 bg-gray-50 dark:bg-gray-600">
                                         {allCardsLength}
                                     </span>
                                 </span>
@@ -197,6 +223,10 @@ export function ArtworkModalSidebarHeader({
                     )}
                 </h3>
             </div>
+            {/* On phones in landscape the header is this column */}
+            <div className="hidden max-lg:landscape:flex">
+                <ArtworkModalCardNav modalIndex={modalIndex} allCardsLength={allCardsLength} onPrev={onPrev} onNext={onNext} vertical />
+            </div>
             <div className="landscape-spacer" />
             {activeTab === "artwork" && !showCardbackLibrary && (
                 <div className="hidden max-lg:landscape:block">
@@ -204,6 +234,7 @@ export function ArtworkModalSidebarHeader({
                         value={artSource}
                         onChange={setArtSource}
                         showUploadLibrary={hasUploadLibraryItems}
+                        game={cardGame}
                         vertical
                         reversed
                     />
@@ -219,10 +250,13 @@ export function ArtworkModalTabBars({
     selectedFace,
     onFaceTabChange,
     tabLabels,
-    showCardbackButton,
     showCardbackLibrary,
     setShowCardbackLibrary,
     onClose,
+    modalIndex,
+    allCardsLength,
+    onPrev,
+    onNext,
 }: Pick<
     ArtworkModalHeaderProps,
     | "activeTab"
@@ -230,12 +264,38 @@ export function ArtworkModalTabBars({
     | "selectedFace"
     | "onFaceTabChange"
     | "tabLabels"
-    | "showCardbackButton"
     | "showCardbackLibrary"
     | "setShowCardbackLibrary"
     | "onClose"
+    | "modalIndex"
+    | "allCardsLength"
+    | "onPrev"
+    | "onNext"
 >) {
-    if (showCardbackLibrary) return null;
+    if (showCardbackLibrary) {
+        // Other layouts have this in the modal's header
+        return (
+            <div className="hidden max-lg:portrait:flex shrink-0 items-center gap-1 border-b border-gray-200 bg-white px-1 pt-1 dark:border-gray-600 dark:bg-gray-700">
+                <button
+                    type="button"
+                    aria-label="Back to the artwork"
+                    onClick={() => setShowCardbackLibrary(false)}
+                    className="inline-flex size-11 items-center justify-center text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                    <ArrowLeft className="w-5 h-5" />
+                </button>
+                <h3 className="flex-1 truncate text-lg font-semibold text-gray-900 dark:text-white">Choose Cardback</h3>
+                <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={onClose}
+                    className="inline-flex size-11 items-center justify-center text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                    <X className="w-5 h-5" />
+                </button>
+            </div>
+        );
+    }
     return (
         <div className="hidden lg:block max-lg:portrait:block">
             <div className="flex items-start justify-between">
@@ -252,10 +312,13 @@ export function ArtworkModalTabBars({
                         variant="primary"
                     />
                 </div>
-                <div className="lg:hidden p-2">
+                <div className="lg:hidden flex shrink-0 items-center gap-1 self-stretch border-b border-gray-200 bg-white px-1 pt-1 dark:border-gray-600 dark:bg-gray-700">
+                    <ArtworkModalCardNav modalIndex={modalIndex} allCardsLength={allCardsLength} onPrev={onPrev} onNext={onNext} />
                     <button
+                        type="button"
+                        aria-label="Close"
                         onClick={onClose}
-                        className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors max-lg:landscape:order-first"
+                        className="inline-flex size-11 items-center justify-center text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors max-lg:landscape:order-first"
                     >
                         <X className="w-5 h-5" />
                     </button>
@@ -273,24 +336,9 @@ export function ArtworkModalTabBars({
                         label: "Settings",
                         icon: <Settings className="w-5 h-5" />,
                     },
-                    ...(showCardbackButton
-                        ? [
-                            {
-                                id: "cardback" as const,
-                                label: "Use Cardback",
-                                icon: <CardbackIcon />,
-                            },
-                        ]
-                        : []),
                 ]}
                 activeTab={activeTab}
-                onTabChange={(tab) => {
-                    if (tab === "cardback") {
-                        setShowCardbackLibrary(true);
-                    } else {
-                        setActiveTab(tab as "artwork" | "settings");
-                    }
-                }}
+                onTabChange={(tab) => setActiveTab(tab as "artwork" | "settings")}
                 variant="secondary"
             />
         </div>

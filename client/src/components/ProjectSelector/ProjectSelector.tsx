@@ -3,14 +3,18 @@ import { createPortal } from "react-dom";
 import { Plus, Check, Trash2, Edit2, Share2, RefreshCw, AlertCircle } from "lucide-react";
 import { useProjectStore, useSettingsStore } from "@/store";
 import { SelectDropdown } from "@/components/common";
+import { ModalBox } from "@/components/common/ModalBox";
 import { Button, TextInput, Label, Modal, ModalHeader, ModalBody, ModalFooter } from "flowbite-react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/db";
-import { createShare, getShareWarnings } from "@/helpers/shareHelper";
+import { createShare, getShareWarnings, shareLeavesOut } from "@/helpers/shareHelper";
 import { useToastStore } from "@/store/toast";
 import { useShallow } from "zustand/react/shallow";
 import { useShareSync } from "@/hooks/useShareSync";
 import { debugLog } from "@/helpers/debug";
+import { useServerFeatures } from "@/store/serverStatus";
+
+const LEFT_OUT_SHOWN_MS = 12_000;
 
 export function ProjectSelector() {
     const projects = useProjectStore((state) => state.projects);
@@ -19,10 +23,11 @@ export function ProjectSelector() {
     const createProject = useProjectStore((state) => state.createProject);
     const deleteProject = useProjectStore((state) => state.deleteProject);
     const renameProject = useProjectStore((state) => state.renameProject);
+    // Share links are stored by the Deckcut server: no server, no button
+    const serverFeatures = useServerFeatures();
 
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
-    // Modal states
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [createName, setCreateName] = useState("");
 
@@ -41,7 +46,6 @@ export function ProjectSelector() {
         setIsDropdownOpen(false);
     };
 
-    // --- Create ---
     const handleCreateProject = async () => {
         if (!createName.trim()) return;
         const newId = await createProject(createName);
@@ -51,14 +55,11 @@ export function ProjectSelector() {
         setIsDropdownOpen(false);
     };
 
-    // --- Rename ---
     const handleRenameClick = (e: React.MouseEvent, project: { id: string; name: string }) => {
         e.stopPropagation();
         setProjectToRename(project);
         setRenameName(project.name);
         setIsRenameModalOpen(true);
-        // Do not close dropdown to allow quick edits? Or close it? 
-        // Better to close it to avoid z-index issues / clutter
         setIsDropdownOpen(false);
     };
 
@@ -71,7 +72,6 @@ export function ProjectSelector() {
         }
     };
 
-    // --- Delete ---
     const handleDeleteClick = (e: React.MouseEvent, project: { id: string; name: string }) => {
         e.stopPropagation();
         setProjectToDelete(project);
@@ -87,17 +87,16 @@ export function ProjectSelector() {
         }
     };
 
-    // --- Share Project ---
     const cardsQuery = useLiveQuery(async () => {
         if (!currentProjectId) return [];
         const items = await db.cards.where('projectId').equals(currentProjectId).sortBy('order');
-        // Use central sorting logic (handles Shared Slot Key order + Front/Back tie-break)
+        // A front and its back share an order value; sortCards puts the front first
         const { sortCards } = await import('../../helpers/dbUtils');
         return sortCards(items);
     }, [currentProjectId]);
     const cards = useMemo(() => cardsQuery ?? [], [cardsQuery]);
 
-    // Migration / cleanup: Enforce shared slot topology on load
+    // Repairs projects whose fronts and backs do not share an order value
     useEffect(() => {
         if (currentProjectId) {
             import("../../helpers/dbUtils").then(({ rebalanceCardOrders }) => {
@@ -106,7 +105,6 @@ export function ProjectSelector() {
         }
     }, [currentProjectId]);
 
-    // All share-relevant settings from store
     const settings = useSettingsStore(useShallow((state) => ({
         pageSizePreset: state.pageSizePreset,
         columns: state.columns,
@@ -137,7 +135,10 @@ export function ProjectSelector() {
         useCustomBackOffset: state.useCustomBackOffset,
         cardBackPositionX: state.cardBackPositionX,
         cardBackPositionY: state.cardBackPositionY,
-        preferredArtSource: state.preferredArtSource,
+        // Some stored projects still have the single source preference instead of pictureSourceByGame
+        activeTcg: state.activeTcg,
+        pictureSourceByGame: state.pictureSourceByGame,
+        preferredArtSource: (state as { preferredArtSource?: string }).preferredArtSource,
         globalLanguage: state.globalLanguage,
         autoImportTokens: state.autoImportTokens,
         mpcFuzzySearch: state.mpcFuzzySearch,
@@ -152,6 +153,12 @@ export function ProjectSelector() {
         filterMatchType: state.filterMatchType,
         exportMode: state.exportMode,
         decklistSortAlpha: state.decklistSortAlpha,
+        twoSidedPrinting: state.twoSidedPrinting,
+        twoSidedProfileId: state.twoSidedProfileId,
+        twoSidedProfileCopy: state.twoSidedProfileCopy,
+        twoSidedBacks: state.twoSidedBacks,
+        twoSidedBackGuides: state.twoSidedBackGuides,
+        perCardBackOffsets: state.perCardBackOffsets,
         registrationMarks: state.registrationMarks,
         registrationMarksPortrait: state.registrationMarksPortrait,
         defaultCardbackId: state.defaultCardbackId,
@@ -162,15 +169,14 @@ export function ProjectSelector() {
     const shareableCount = useMemo(() => cards.filter(c => !c.linkedFrontId && !c.isUserUpload).length, [cards]);
 
     const handleShare = useCallback(async () => {
-        // Wait briefly for any pending DB writes to flush (race condition protection)
+        // Lets pending database writes finish
         await new Promise(resolve => setTimeout(resolve, 50));
 
-        // Fetch latest cards directly from DB, sorted by order + Atomic Slot logic
+        // From the database: the live query may lag behind
         const latestCards = currentProjectId
             ? await db.cards.where('projectId').equals(currentProjectId).sortBy('order')
             : [];
 
-        // Apply Composite Sort (Order ASC, Front First)
         latestCards.sort((a, b) => {
             if (Math.abs(a.order - b.order) > 0.0001) return a.order - b.order;
             const aIsBack = !!a.linkedFrontId;
@@ -189,7 +195,7 @@ export function ProjectSelector() {
         try {
             const result = await createShare(latestCards, settings, currentProjectId ?? undefined);
 
-            // Save shareId and lastSharedAt for auto-sync
+            // Needed by the auto-sync
             if (currentProjectId) {
                 await db.projects.update(currentProjectId, {
                     shareId: result.id,
@@ -198,18 +204,17 @@ export function ProjectSelector() {
             }
 
             await navigator.clipboard.writeText(result.url);
-            let message = 'Share link copied to clipboard!';
-            if (result.skipped > 0) {
-                message += ` (${result.skipped} custom upload${result.skipped > 1 ? 's' : ''} excluded)`;
-            }
-            useToastStore.getState().showCopyToast(message);
+            const message = 'Share link copied to clipboard!';
+            const leftOut = shareLeavesOut(result);
+            const toasts = useToastStore.getState();
+            if (leftOut) toasts.scheduleRemoval(toasts.addToast({ type: 'copy', message: `${message} (${leftOut})`, dismissible: true }), LEFT_OUT_SHOWN_MS);
+            else toasts.showCopyToast(message);
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Failed to create share';
             useToastStore.getState().showErrorToast(message);
         }
     }, [settings, currentProjectId]);
 
-    // Auto-sync shared projects
     const { syncStatus } = useShareSync();
 
     return (
@@ -258,7 +263,6 @@ export function ProjectSelector() {
                                             <Edit2 className="w-3.5 h-3.5" />
                                         </button>
 
-                                        {/* Delete action (only if strictly more than 1 project) */}
                                         {projects.length > 1 && (
                                             <button
                                                 onClick={(e) => handleDeleteClick(e, project)}
@@ -288,54 +292,53 @@ export function ProjectSelector() {
                     </div>
                 </SelectDropdown>
 
-                {/* Share Project Button */}
-                <button
-                    type="button"
-                    onClick={handleShare}
-                    disabled={shareableCount === 0}
-                    title={
-                        hasWarnings
-                            ? shareWarnings.join(', ')
-                            : shareableCount === 0
-                                ? 'No shareable cards'
-                                : 'Create a shareable link to this project'
-                    }
-                    className={`
-                        w-full flex items-center justify-center gap-2 cursor-pointer rounded-md
-                        bg-purple-600 hover:bg-purple-700
-                        disabled:bg-purple-600/50 disabled:cursor-not-allowed
-                        px-4 py-2 text-white transition-colors
-                        ${shareableCount === 0 ? '' : 'active:translate-y-[2px]'}
-                    `.trim().replace(/\s+/g, ' ')}
-                >
-                    <Share2 className="w-5 h-5" />
-                    <span className="text-sm font-medium">Share Project</span>
-                    {/* Sync status indicator */}
-                    {syncStatus === 'pending' && (
-                        <span title="Changes pending sync">
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-purple-200" />
-                        </span>
-                    )}
-                    {syncStatus === 'syncing' && (
-                        <span title="Syncing...">
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        </span>
-                    )}
-
-                    {syncStatus === 'error' && (
-                        <span title="Sync failed">
-                            <AlertCircle className="w-3.5 h-3.5 text-red-300" />
-                        </span>
-                    )}
-                    {hasWarnings && (
-                        <span className="bg-yellow-400 text-black text-xs px-1.5 py-0.5 rounded-full font-medium">
-                            !
-                        </span>
-                    )}
-                </button>
+                {serverFeatures && (
+                    <button
+                        type="button"
+                        onClick={handleShare}
+                        disabled={shareableCount === 0}
+                        title={
+                            hasWarnings
+                                ? shareWarnings.join(', ')
+                                : shareableCount === 0
+                                    ? 'No shareable cards'
+                                    : 'Create a shareable link to this project'
+                        }
+                        className={`
+                            w-full flex items-center justify-center gap-2 cursor-pointer rounded-md
+                            bg-gray-300 hover:bg-gray-400 dark:bg-gray-600 dark:hover:bg-gray-500
+                            disabled:opacity-60 disabled:cursor-not-allowed
+                            px-4 py-2 text-gray-900 dark:text-white transition-colors
+                            ${shareableCount === 0 ? '' : 'active:translate-y-[2px]'}
+                        `.trim().replace(/\s+/g, ' ')}
+                    >
+                        <Share2 className="w-5 h-5" />
+                        <span className="text-sm font-medium">Share Project</span>
+                        {syncStatus === 'pending' && (
+                            <span title="Changes pending sync">
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin text-gray-500 dark:text-gray-300" />
+                            </span>
+                        )}
+                        {syncStatus === 'syncing' && (
+                            <span title="Syncing...">
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            </span>
+                        )}
+    
+                        {syncStatus === 'error' && (
+                            <span title="Sync failed">
+                                <AlertCircle className="w-3.5 h-3.5 text-red-300" />
+                            </span>
+                        )}
+                        {hasWarnings && (
+                            <span className="bg-yellow-400 text-black text-xs px-1.5 py-0.5 rounded-full font-medium">
+                                !
+                            </span>
+                        )}
+                    </button>
+                )}
             </div>
 
-            {/* Create Project Modal */}
             <Modal
                 show={isCreateModalOpen}
                 onClose={() => setIsCreateModalOpen(false)}
@@ -373,7 +376,6 @@ export function ProjectSelector() {
                 </ModalFooter>
             </Modal>
 
-            {/* Rename Project Modal */}
             <Modal
                 show={isRenameModalOpen}
                 onClose={() => setIsRenameModalOpen(false)}
@@ -410,10 +412,9 @@ export function ProjectSelector() {
                 </ModalFooter>
             </Modal>
 
-            {/* Delete Confirmation Modal - Matched to Clear Cards style */}
             {isDeleteModalOpen && createPortal(
                 <div className="fixed inset-0 z-50 bg-gray-900/50 flex items-center justify-center">
-                    <div className="bg-white dark:bg-gray-800 p-6 rounded shadow-md w-96 text-center">
+                    <ModalBox label="Confirm Delete Project" onClose={() => setIsDeleteModalOpen(false)} className="bg-white dark:bg-gray-800 p-6 rounded shadow-md w-96 text-center">
                         <div className="mb-4 text-lg font-semibold text-gray-800 dark:text-white">
                             Confirm Delete Project
                         </div>
@@ -436,7 +437,7 @@ export function ProjectSelector() {
                                 No, cancel
                             </Button>
                         </div>
-                    </div>
+                    </ModalBox>
                 </div>,
                 document.body
             )}

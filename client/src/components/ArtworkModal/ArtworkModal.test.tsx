@@ -9,13 +9,14 @@ const {
     mockSetDefaultCardbackId,
     mockSelectedCards,
     mockState,
-    mockHandleSearch,
+    mockGuessCard,
+    mockShowPreview,
     mockHandleSelectCardback,
     mockHandleSetAsDefaultCardback,
     mockHandleRequestDelete,
     mockConfirmDelete,
     mockCancelDelete,
-    mockHandleSelectArtwork,
+    mockHandleSelectPrinting,
     mockHandleSelectMpcArt,
     mockHandleSelectUploadLibraryArt,
     mockCardbackManagementReturn,
@@ -32,9 +33,10 @@ const {
     const mockSetCardbackOptions = vi.fn();
     const mockSetShowCardbackLibrary = vi.fn();
     const mockSetDontShowAgain = vi.fn();
-    const mockHandleSearch = vi.fn();
-    const mockSetPreviewCardData = vi.fn();
-    const mockHandleSelectArtwork = vi.fn().mockResolvedValue(undefined);
+    const mockGuessCard = vi.fn();
+    const mockShowPreview = vi.fn();
+    const mockSetPreview = vi.fn();
+    const mockHandleSelectPrinting = vi.fn().mockResolvedValue(undefined);
     const mockHandleSelectMpcArt = vi.fn().mockResolvedValue(undefined);
     const mockHandleSelectUploadLibraryArt = vi.fn().mockResolvedValue(undefined);
 
@@ -47,7 +49,7 @@ const {
         mockUpdateCard: vi.fn(),
         mockState: {
             isModalOpen: false,
-            modalCard: null as { uuid: string; name: string; imageId?: string; linkedBackId?: string; isUserUpload?: boolean } | null,
+            modalCard: null as { uuid: string; name: string; imageId?: string; linkedBackId?: string; isUserUpload?: boolean; game?: string } | null,
             initialTab: 'artwork' as 'artwork' | 'settings',
             initialFace: 'front' as 'front' | 'back',
             initialArtSource: undefined as 'scryfall' | 'mpc' | undefined,
@@ -55,8 +57,9 @@ const {
             allCards: [] as { uuid: string; name: string }[],
             index: null as number | null,
         },
-        mockHandleSearch,
-        _mockSetPreviewCardData: mockSetPreviewCardData,
+        mockGuessCard,
+        mockShowPreview,
+        _mockSetPreview: mockSetPreview,
         mockHandleSelectCardback,
         mockHandleSetAsDefaultCardback,
         mockHandleRequestDelete,
@@ -66,7 +69,7 @@ const {
         _mockSetCardbackOptions: mockSetCardbackOptions,
         _mockSetShowCardbackLibrary: mockSetShowCardbackLibrary,
         _mockSetDontShowAgain: mockSetDontShowAgain,
-        mockHandleSelectArtwork,
+        mockHandleSelectPrinting,
         mockHandleSelectMpcArt,
         mockHandleSelectUploadLibraryArt,
         mockCardbackManagementReturn: {
@@ -89,10 +92,8 @@ const {
                 linkedBackCard: undefined as { uuid: string; name: string; imageId?: string } | undefined,
                 selectedFace: 'front' as 'front' | 'back',
                 isDFC: false,
-                previewCardData: null as { name: string; imageUrls?: string[]; prints?: unknown[] } | null,
+                previewPrint: null as { name: string } | null,
                 displayName: 'Test Card',
-                displayImageUrls: undefined as string[] | undefined,
-                displayPrints: undefined as unknown[] | undefined,
                 displaySelectedArtId: 'test-image-id',
                 finalProcessedDisplayUrl: null as string | null,
                 activeCard: null as { uuid: string; name: string; imageId?: string } | null,
@@ -105,12 +106,23 @@ const {
         },
         mockSearchReturn: {
             isSearching: false,
-            previewCardData: null as unknown,
-            setPreviewCardData: mockSetPreviewCardData,
-            handleSearch: mockHandleSearch,
+            preview: null as unknown,
+            setPreview: mockSetPreview,
+            showPreview: mockShowPreview,
+            guessCard: mockGuessCard,
         },
     };
 });
+
+/** A printing as a game's module gives one: what the window passes on when a picture of a catalogue is chosen */
+const A_PRINTING = vi.hoisted(() => ({
+    ref: { game: 'mtg', source: 'scryfall', id: 'tst/1' },
+    name: 'Selected Card',
+    set: 'tst',
+    number: '1',
+    lang: 'en',
+    attributes: {},
+}));
 
 // --- Store Mocks ---
 vi.mock('@/store/artworkModal', () => {
@@ -163,6 +175,7 @@ vi.mock('@/store/selection', () => ({
     useSelectionStore: {
         getState: () => ({
             selectedCards: mockSelectedCards,
+            flippedCards: new Set<string>(),
             setFlipped: vi.fn(),
         }),
     },
@@ -183,7 +196,7 @@ vi.mock('./hooks/useArtworkDisplayMetadata', () => ({
 
 vi.mock('./hooks/useArtworkApplication', () => ({
     useArtworkApplication: vi.fn(() => ({
-        handleSelectArtwork: mockHandleSelectArtwork,
+        handleSelectPrinting: mockHandleSelectPrinting,
         handleSelectMpcArt: mockHandleSelectMpcArt,
         handleSelectUploadLibraryArt: mockHandleSelectUploadLibraryArt,
     })),
@@ -232,7 +245,7 @@ vi.mock('./ArtworkTabContent', () => ({
         onClose,
         artSource,
         setArtSource,
-        onSelectArtwork,
+        onSelectPrinting,
         onSelectMpcArt,
         onSelectCardback,
         onSetAsDefaultCardback,
@@ -241,12 +254,13 @@ vi.mock('./ArtworkTabContent', () => ({
         setSelectedFace,
         selectedFace,
         displayName,
+        cardGame,
     }: Record<string, unknown>) => (
-        <div data-testid="artwork-tab-content" data-art-source={artSource as string} data-display-name={displayName as string}>
+        <div data-testid="artwork-tab-content" data-art-source={artSource as string} data-display-name={displayName as string} data-card-game={cardGame as string}>
             <button data-testid="open-search" onClick={onOpenSearch as () => void}>Open Search</button>
             <button data-testid="close-button" onClick={onClose as () => void}>Close</button>
             <button data-testid="switch-to-mpc" onClick={() => (setArtSource as (s: string) => void)('mpc')}>Switch to MPC</button>
-            <button data-testid="select-artwork" onClick={() => (onSelectArtwork as (u: string) => void)('https://example.com/art.jpg')}>Select</button>
+            <button data-testid="select-artwork" onClick={() => (onSelectPrinting as (p: unknown, face: number) => void)(A_PRINTING, 0)}>Select</button>
             <button data-testid="select-mpc-art" onClick={() => (onSelectMpcArt as (c: { identifier: string; name: string }) => void)({ identifier: 'mpc-123', name: 'MPC Card' })}>Select MPC</button>
             <button data-testid="select-cardback" onClick={() => (onSelectCardback as (id: string, name: string) => void)('cardback-1', 'Custom Back')}>Select Cardback</button>
             <button data-testid="set-default-cardback" onClick={() => (onSetAsDefaultCardback as (id: string, name: string) => void)('cardback-2', 'Default Back')}>Set Default</button>
@@ -273,15 +287,19 @@ vi.mock('./AdvancedSearch', () => ({
         isOpen,
         onClose,
         onSelectCard,
+        onSelectPrinting,
+        game,
     }: {
         isOpen: boolean;
         onClose: () => void;
         onSelectCard: (name: string, mpcUrl?: string) => void;
+        onSelectPrinting: (print: unknown) => void;
+        game?: string;
     }) => (
         isOpen ? (
-            <div data-testid="advanced-search">
+            <div data-testid="advanced-search" data-game={game}>
                 <button data-testid="close-search" onClick={onClose}>Close Search</button>
-                <button data-testid="select-card" onClick={() => onSelectCard('Selected Card')}>Select Card</button>
+                <button data-testid="select-card" onClick={() => onSelectPrinting(A_PRINTING)}>Select Card</button>
                 <button data-testid="select-mpc-card" onClick={() => onSelectCard('MPC Card', 'https://mpc.example.com/id=abc123')}>Select MPC</button>
             </div>
         ) : null
@@ -399,8 +417,7 @@ function setDefaultMockState() {
     mockDisplayMetadataReturn.propsToRender.displayName = 'Test Card';
     mockDisplayMetadataReturn.propsToRender.selectedFace = 'front';
     mockDisplayMetadataReturn.propsToRender.isDFC = false;
-    mockDisplayMetadataReturn.propsToRender.previewCardData = null;
-    mockDisplayMetadataReturn.propsToRender.displayPrints = undefined;
+    mockDisplayMetadataReturn.propsToRender.previewPrint = null;
     mockDisplayMetadataReturn.propsToRender.displaySelectedArtId = 'test-image-id';
     mockDisplayMetadataReturn.propsToRender.finalProcessedDisplayUrl = null;
     mockDisplayMetadataReturn.propsToRender.linkedBackCard = undefined;
@@ -414,7 +431,7 @@ function setDefaultMockState() {
     mockCardbackManagementReturn.showCardbackLibrary = false;
     mockCardbackManagementReturn.dontShowAgain = false;
     mockSearchReturn.isSearching = false;
-    mockSearchReturn.previewCardData = null;
+    mockSearchReturn.preview = null;
 }
 
 describe('ArtworkModal', () => {
@@ -470,7 +487,8 @@ describe('ArtworkModal', () => {
     describe('art source initialization', () => {
         it('should set MPC source when card uses MPC imageId', () => {
             setDefaultMockState();
-            mockState.modalCard = { uuid: 'test-uuid', name: 'Test Card', imageId: 'mpc-autofill-123' };
+            // A picture of the first game's second source: a file id of that source
+            mockState.modalCard = { uuid: 'test-uuid', name: 'Test Card', imageId: '1AbCdEfGhIjKlMnOpQrStUvWxYz012345' };
             mockDisplayMetadataReturn.propsToRender.modalCard = mockState.modalCard;
             mockDisplayMetadataReturn.propsToRender.activeCard = mockState.modalCard;
             render(<ArtworkModal />);
@@ -494,10 +512,11 @@ describe('ArtworkModal', () => {
     describe('handler wiring', () => {
         beforeEach(setDefaultMockState);
 
-        it('should wire onSelectArtwork to useArtworkApplication.handleSelectArtwork', () => {
+        it('should wire onSelectPrinting to useArtworkApplication.handleSelectPrinting', () => {
             render(<ArtworkModal />);
             fireEvent.click(screen.getByTestId('select-artwork'));
-            expect(mockHandleSelectArtwork).toHaveBeenCalledWith('https://example.com/art.jpg');
+            // A picture among the card's own: the card keeps its name
+            expect(mockHandleSelectPrinting).toHaveBeenCalledWith(A_PRINTING, 0, { keepName: true });
         });
 
         it('should wire onSelectMpcArt to useArtworkApplication.handleSelectMpcArt', () => {
@@ -544,11 +563,14 @@ describe('ArtworkModal', () => {
             expect(screen.queryByTestId('advanced-search')).toBeNull();
         });
 
-        it('should call handleSearch when selecting a card from search', () => {
+        it('shows the card chosen in the search as what the card on screen becomes, and searches the card\'s own game', () => {
             render(<ArtworkModal />);
             fireEvent.click(screen.getByTestId('open-search'));
+            expect(screen.getByTestId('advanced-search')).toHaveAttribute('data-game', 'mtg');
             fireEvent.click(screen.getByTestId('select-card'));
-            expect(mockHandleSearch).toHaveBeenCalledWith('Selected Card', true, undefined);
+            expect(mockShowPreview).toHaveBeenCalledWith('test-uuid', A_PRINTING, 0);
+            // And applied to it at once, as another card taking its place
+            expect(mockHandleSelectPrinting).toHaveBeenCalledWith(A_PRINTING, 0, { replacing: true });
         });
 
         it('should call handleSelectMpcArt when selecting MPC card from search', async () => {
@@ -558,7 +580,8 @@ describe('ArtworkModal', () => {
                 fireEvent.click(screen.getByTestId('select-mpc-card'));
             });
             expect(mockHandleSelectMpcArt).toHaveBeenCalledWith(
-                expect.objectContaining({ identifier: 'abc123' })
+                expect.objectContaining({ identifier: 'abc123' }),
+                { replacing: true },
             );
         });
     });
@@ -624,20 +647,46 @@ describe('ArtworkModal', () => {
     });
 
     describe('auto-search for cards without imageId', () => {
-        it('should trigger handleSearch for cards with no imageId', () => {
+        it("asks the card's game for a guess when the card has no picture", () => {
             setDefaultMockState();
             mockState.modalCard = { uuid: 'test-uuid', name: 'New Card' };
             mockDisplayMetadataReturn.propsToRender.modalCard = mockState.modalCard;
             mockDisplayMetadataReturn.propsToRender.activeCard = mockState.modalCard;
             mockDisplayMetadataReturn.propsToRender.displayName = 'New Card';
             render(<ArtworkModal />);
-            expect(mockHandleSearch).toHaveBeenCalledWith('New Card', false);
+            expect(mockGuessCard).toHaveBeenCalledWith(mockState.modalCard, 'mtg');
         });
 
-        it('should NOT trigger handleSearch for cards with imageId', () => {
+        it('asks for no guess when the card has a picture', () => {
             setDefaultMockState();
             render(<ArtworkModal />);
-            expect(mockHandleSearch).not.toHaveBeenCalled();
+            expect(mockGuessCard).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('a card whose game has no catalogue', () => {
+        it('opens on the person\'s own pictures, asks no catalogue, and opens no card search', () => {
+            mockState.isModalOpen = true;
+            mockState.initialOpenAdvancedSearch = true;
+            mockState.modalCard = { uuid: 'own-1', name: 'My Picture', game: 'own-game' };
+            render(<ArtworkModal />);
+            expect(screen.getByTestId('artwork-tab-content')).toHaveAttribute('data-art-source', 'upload-library');
+            expect(screen.getByTestId('artwork-tab-content')).toHaveAttribute('data-card-game', 'own-game');
+            expect(mockGuessCard).not.toHaveBeenCalled();
+            expect(screen.queryByTestId('advanced-search')).toBeNull();
+            fireEvent.click(screen.getByTestId('open-search'));
+            expect(screen.queryByTestId('advanced-search')).toBeNull();
+            mockState.initialOpenAdvancedSearch = false;
+        });
+
+        it("follows the card's game, not the project's", () => {
+            mockState.isModalOpen = true;
+            mockState.modalCard = { uuid: 'pk-1', name: 'Gengar', game: 'pokemon' };
+            render(<ArtworkModal />);
+            expect(screen.getByTestId('artwork-tab-content')).toHaveAttribute('data-card-game', 'pokemon');
+            expect(screen.getByTestId('artwork-tab-content')).toHaveAttribute('data-art-source', 'scryfall');
+            // The window's guess for a card with no picture is asked of the card's game
+            expect(mockGuessCard).toHaveBeenCalledWith(mockState.modalCard, 'pokemon');
         });
     });
 

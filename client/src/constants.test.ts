@@ -1,5 +1,32 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { apiUrl, API_BASE } from './constants';
+
+describe("the desktop app's port in the address", () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+        delete window.electronAPI;
+        window.history.replaceState({}, '', '/');
+    });
+
+    const read = async (dev: boolean) => {
+        vi.resetModules();
+        vi.stubEnv('DEV', dev);
+        window.history.replaceState({}, '', '/?serverPort=5');
+        const { API_BASE: base, SERVER_CONFIGURED: configured } = await import('./constants');
+        return { base, configured };
+    };
+
+    it('is used in development and in the desktop app', async () => {
+        expect(await read(true)).toEqual({ base: 'http://localhost:5', configured: true });
+        window.electronAPI = {} as Window['electronAPI'];
+        expect(await read(false)).toEqual({ base: 'http://localhost:5', configured: true });
+    });
+
+    it('has no effect on a published page', async () => {
+        expect(await read(false)).toEqual({ base: '', configured: false });
+    });
+});
 
 describe('constants', () => {
     describe('apiUrl', () => {

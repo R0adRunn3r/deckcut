@@ -1,6 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { parseMpcXml, parseLineToIntent, createIntentFromPreloaded, parseDeckBuilderUrl, parseDeckList } from './importParsers';
-import * as moxfieldApi from './moxfieldApi';
+import { describe, it, expect } from 'vitest';
+import { parseMpcXml, parseLineToIntent, parseDeckList, toIntent } from './importParsers';
 
 describe('importParsers', () => {
     describe('parseLineToIntent', () => {
@@ -28,6 +27,47 @@ describe('importParsers', () => {
                 name: 'Goblin',
                 isToken: true
             }));
+        });
+
+        it('parses set and number in parentheses: "1 Sol Ring (C21) 263"', () => {
+            expect(parseLineToIntent('1 Sol Ring (C21) 263')).toEqual(expect.objectContaining({
+                name: 'Sol Ring', quantity: 1, set: 'c21', number: '263'
+            }));
+        });
+
+        it.each([
+            ['Sol Ring lang:fr', 'fr'],
+            ['Sol Ring language:de', 'de'],
+            ['Sol Ring l:JA', 'ja'],
+            ['Sol Ring   lang:zhs  ', 'zhs'],
+        ])('reads the language at the end of "%s"', (line, language) => {
+            const result = parseLineToIntent(line);
+            expect(result.name).toBe('Sol Ring');
+            expect(result.language).toBe(language);
+        });
+
+        it('reads the language together with quantity, set and number in both syntaxes', () => {
+            expect(parseLineToIntent('4x Sol Ring (C21) 263 lang:it')).toEqual(expect.objectContaining({
+                name: 'Sol Ring', quantity: 4, set: 'c21', number: '263', language: 'it'
+            }));
+            expect(parseLineToIntent('2 Sol Ring [C21] {263} l:fr')).toEqual(expect.objectContaining({
+                name: 'Sol Ring', quantity: 2, set: 'c21', number: '263', language: 'fr'
+            }));
+            expect(parseLineToIntent('Sol Ring lang:ja (C21) 263')).toEqual(expect.objectContaining({
+                name: 'Sol Ring', set: 'c21', number: '263', language: 'ja'
+            }));
+        });
+
+        it('reads the language on token lines', () => {
+            expect(parseLineToIntent('t:Treasure lang:fr')).toEqual(expect.objectContaining({ name: 'Treasure', isToken: true, language: 'fr' }));
+            expect(parseLineToIntent('t:"Human Soldier" l:de')).toEqual(expect.objectContaining({ name: 'Human Soldier', isToken: true, language: 'de' }));
+            expect(parseLineToIntent('t:human_soldier lang:it')).toEqual(expect.objectContaining({ name: 'human soldier', isToken: true, language: 'it' }));
+        });
+
+        it('keeps an unknown code for the lookup to report, and leaves lines without a tag alone', () => {
+            expect(parseLineToIntent('Sol Ring lang:xx').language).toBe('xx');
+            expect(parseLineToIntent('Sol Ring').language).toBeUndefined();
+            expect(parseLineToIntent('Circle of Protection: Red').name).toBe('Circle of Protection: Red');
         });
 
         it('parses MPC syntax: "Sol Ring [mpc:12345]"', () => {
@@ -91,33 +131,17 @@ describe('importParsers', () => {
         });
     });
 
-    describe('createIntentFromPreloaded', () => {
-        it('creates correct intent from raw object', () => {
-            const card = { name: 'Black Lotus', set: 'lea' };
-            const intent = createIntentFromPreloaded(card, { quantity: 4 });
-            expect(intent).toEqual(expect.objectContaining({
-                name: 'Black Lotus',
-                quantity: 4,
-                isToken: false,
-                sourcePreference: 'manual'
-            }));
+    describe('toIntent', () => {
+        it('makes the entry of a line, with the line itself, whatever the line says beyond an entry\'s own fields', () => {
+            const line = { raw: '3x Snatch (red) [ABC-1]', asked: 'Snatch (red) [ABC-1]', quantity: 3, name: 'Snatch', variant: 'red', ref: 'ABC-1', lang: 'fr', section: 'Extra' };
+            const entry = toIntent(line);
+            expect(entry).toEqual({ name: 'Snatch', quantity: 3, isToken: false, language: 'fr', category: 'Extra', line });
+            expect(entry.line).toBe(line);
         });
-    });
 
-    describe('parseDeckBuilderUrl', () => {
-        it('calls Moxfield API for moxfield URLs', async () => {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const fetchMock = vi.spyOn(moxfieldApi, 'fetchMoxfieldDeck').mockResolvedValue({ name: 'Test Deck' } as any);
-            vi.spyOn(moxfieldApi, 'extractCardsFromDeck').mockReturnValue([
-                { name: 'Card A', quantity: 2, set: 'abc', number: '1', scryfallId: '1', category: 'Mainboard' }
-            ]);
-
-            const result = await parseDeckBuilderUrl('https://moxfield.com/decks/test');
-
-            expect(fetchMock).toHaveBeenCalled();
-            expect(result).toHaveLength(1);
-            expect(result[0].name).toBe('Card A');
-            expect(result[0].quantity).toBe(2);
+        it('asks for a token, and for a community picture where the line names one', () => {
+            expect(toIntent({ raw: 't:Clue', asked: 't:Clue', quantity: 1, name: 'Clue', token: true }).isToken).toBe(true);
+            expect(toIntent({ raw: 'Opt [mpc:1]', asked: 'Opt [mpc:1]', quantity: 1, name: 'Opt', picture: '1' })).toMatchObject({ mpcId: '1', sourcePreference: 'mpc' });
         });
     });
 

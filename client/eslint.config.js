@@ -19,14 +19,13 @@ export default tseslint.config(
       globals: globals.browser,
     },
     rules: {
-      // Only enable the core react-hooks rules (not the stricter ones)
+      // The plugin's stricter rules stay off
       "react-hooks/rules-of-hooks": "error",
       "react-hooks/exhaustive-deps": "warn",
       "react-refresh/only-export-components": [
         "warn",
         { allowConstantExport: true },
       ],
-      // Disable TypeScript rules that are too noisy
       "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_", varsIgnorePattern: "^_", destructuredArrayIgnorePattern: "^_" }],
     },
   }

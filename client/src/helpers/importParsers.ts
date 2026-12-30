@@ -1,127 +1,109 @@
-
-import { fetchMoxfieldDeck, extractMoxfieldDeckId, extractCardsFromDeck as extractMoxfieldCards } from "./moxfieldApi";
-import { fetchArchidektDeck, extractArchidektDeckId, extractCardsFromDeck as extractArchidektCards } from "./archidektApi";
 import { inferCardNameFromFilename, extractDriveId } from "./mpc";
-import { ImageSource, type CardOverrides, type TokenPart, type ScryfallCard } from "../../../shared/types";
-
-/**
- * Pre-fetched card data to skip API calls during import.
- * Contains the minimum required fields from a Scryfall response.
- */
-export interface PreloadedCardData {
-    name?: string;
-    set?: string;
-    number?: string;
-    lang?: string;
-    colors?: string[];
-    cmc?: number;
-    type_line?: string;
-    rarity?: string;
-    mana_cost?: string;
-    token_parts?: TokenPart[];
-    hasBuiltInBleed?: boolean;
-    imageUrl?: string;
-    imageUrls?: string[];
-    prints?: Array<{ imageUrl: string; set: string; number: string }>;
-    // DFC support: face information from Scryfall
-    card_faces?: Array<{
-        name: string;
-        imageUrl?: string;
-    }>;
-}
+import { ImageSource, type CardOverrides, type ReadLine } from "../../../shared/types";
 
 export interface ImportIntent {
-    // Core Identity
     name: string;
     set?: string;
     number?: string;
-    mpcId?: string; // For known MPC cards (standard or custom)
+    mpcId?: string;
 
-    // Quantity
     quantity: number;
 
-    // Context / Config
+    // From "lang:fr" on the line; overrides the global card language
+    language?: string;
+
     isToken: boolean;
 
-    // For Custom/XML: The ID of the specific image to use as the back face.
     linkedBackImageId?: string;
     linkedBackSource?: ImageSource;
     linkedBackName?: string;
-    linkedBackSet?: string;     // For linking specific Scryfall back via set/number
-    linkedBackNumber?: string;  // For linking specific Scryfall back via set/number
+    linkedBackSet?: string;
+    linkedBackNumber?: string;
+    linkedBackGame?: string;    // When it is not the entry's game
+    linkedBackOverrides?: CardOverrides;
 
-    // Image URL for direct imports (bypassing search)
+    // Bypasses the search
     imageUrl?: string;
 
-    // Board Section (default: 'Mainboard')
+    // Board section (default: 'Mainboard')
     category?: string;
 
-    // For Updates: If we are modifying an existing card (Artwork Modal), pass its UUID.
+    // UUID of the existing card to modify
     targetCardId?: string;
 
     tags?: string[];
 
-    // For local uploads
+    // For uploads
     localImageId?: string;
+    /** Whether the uploaded picture has built-in bleed; undefined when it is measured from the picture */
+    hasBuiltInBleed?: boolean;
     cardOverrides?: Partial<CardOverrides>;
 
-    // Optimization: Pre-fetched data to skip API calls
-    preloadedData?: PreloadedCardData;
-
     sourcePreference?: 'scryfall' | 'mpc' | 'manual' | 'upload-library';
+    /** When it is not the project's game (an entry of a shared project) */
+    game?: string;
 
-    // For restoring exact state from Share
-    preferredImageId?: string; // Specific Scryfall/URL image to use instead of default lookup
-    order?: number;            // Specific sort order
+    /** The list line the entry comes from. The catalogue must be given this same object. */
+    line?: ReadLine;
 
-    // Original filename if from file import (useful for debugging/UI)
+    /** Number of this entry in the import, for the ImportRecorder */
+    entry?: number;
+
+    // To restore the exact state of a shared project
+    preferredImageId?: string; // Used instead of the default lookup
+    order?: number;
+
     filename?: string;
 }
 
-/**
- * Check if a query ends with incomplete tag syntax (e.g., "set:", "c:", "t:")
- * Used to prevent API requests while the user is still typing
- */
+/** Whether a query ends with an unfinished tag ("set:", "c:"), so that no request is sent while the user types. */
 export function hasIncompleteTagSyntax(query: string): boolean {
     return /\b\w+:\s*$/i.test(query);
 }
 
-/**
- * Parses a single line of text or a simple query into an ImportIntent.
- * Logic ported from cardInfoHelper.tsx
- */
+/** "lang:fr", "language:fr" or "l:fr". The code is checked at lookup, so that a typo shows on the card. */
+const LANGUAGE_TAIL = /\s+(?:lang|language|l):(\S+)\s*$/i;
+
+/** A picture named on a line is a community file. */
+const sourceOfNamed = (picture: string | undefined): ImportIntent["sourcePreference"] => (picture ? 'mpc' : undefined);
+
 export function parseLineToIntent(input: string, defaultQuantity: number = 1): ImportIntent {
     let s = input.trim();
     let mpcIdentifier: string | undefined;
     let isToken = false;
     let quantity = defaultQuantity;
+    let language: string | undefined;
 
-    // Extract [mpc:xxx] notation first
     const mpcMatch = s.match(/\[mpc:([^\]]+)\]/);
     if (mpcMatch) {
         mpcIdentifier = mpcMatch[1];
         s = s.replace(/\[mpc:[^\]]+\]/, '').trim();
     }
 
-    // Extract quantity BEFORE t: prefix detection
+    // Must run before the "t:" prefix is detected
     const qtyMatch = s.match(/^\s*(\d+)\s*x?\s+(.+)$/i);
     if (qtyMatch) {
         quantity = parseInt(qtyMatch[1], 10);
         s = qtyMatch[2].trim();
     }
 
-    // Detect t: prefix for explicit token cards
+    // Must run before token detection ("t:Treasure lang:fr")
+    const langMatch = s.match(LANGUAGE_TAIL);
+    if (langMatch) {
+        language = langMatch[1].toLowerCase();
+        s = s.replace(LANGUAGE_TAIL, "").trim();
+    }
+
+    // Token prefix: t:"human soldier", t:human_soldier, t:treasure or t:token treasure
     const quotedTokenMatch = s.match(/^t:["']([^"']+)["']$/i);
     if (quotedTokenMatch) {
         isToken = true;
         s = quotedTokenMatch[1].trim();
     }
-    // Format 2: Underscore names - t:human_soldier
     else if (/^t:[a-z0-9]+_[a-z0-9_]+$/i.test(s)) {
         isToken = true;
         s = s.slice(2).replace(/_/g, ' ').trim();
     }
-    // Format 3: t:token name or t:name
     else {
         const tokenPrefixMatch = s.match(/^t:(?:token\s+)?(.+)$/i);
         if (tokenPrefixMatch) {
@@ -132,7 +114,8 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
 
     const caretTail = /\s*\^[^^]*\^\s*$/;
     const bracketTail = /\s*\[[^\]]*]\s*$/;
-    const starTail = /\s*[★]\s*$/;
+    // A star right after a number is part of the number: "(PFOO) 12★"
+    const starTail = /(?<!\)\s*[a-z0-9-]*\d[a-z]?)\s*★\s*$|\s★\s*$/i;
     let changed = true;
     while (changed) {
         const before = s;
@@ -145,7 +128,7 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
     let setCode: string | undefined;
     let number: string | undefined;
 
-    // Check for [Set] {Number} format (e.g. [FIC] {7})
+    // "[FIC] {7}"
     const setNumBrackets = /\s*\[([a-z0-9]+)\]\s*\{([a-z0-9]+)\}\s*$/i;
     const mBrackets = s.match(setNumBrackets);
     if (mBrackets) {
@@ -154,9 +137,9 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
         s = s.replace(setNumBrackets, "").trim();
     }
 
-    // Check for {Number} only format
     const numBracketsOnly = /\s*\{([a-z0-9]+)\}\s*$/i;
-    const setNumTail = /\s*\(([a-z0-9]{2,5})\)\s*([a-z0-9-]+)?\s*$/i;
+    // Codes over 5 characters need a digit: other words in brackets are part of the name
+    const setNumTail = /\s*\(([a-z0-9]{2,5}|(?=[a-z]*\d)[a-z0-9]{6,8})\)\s*([a-z0-9-]+[★†]?)?\s*$/i;
     const setColonTail = /\s*(?:set:|s:)([a-z0-9]+)\s*$/i;
     const numColonTail = /\s*(?:num:|cn:)([a-z0-9]+)\s*$/i;
 
@@ -164,7 +147,6 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
     while (parsing) {
         parsing = false;
 
-        // 1. Try to extract Set/Num from [Set] {Num} or [Set]
         if (!setCode) {
             const m = s.match(setNumBrackets);
             if (m) {
@@ -176,7 +158,7 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
             }
         }
 
-        // 2. Strip {Num} pattern
+        // A number without a set is dropped
         if (!number) {
             const m = s.match(numBracketsOnly);
             if (m) {
@@ -186,7 +168,6 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
             }
         }
 
-        // 3. Try to extract (Set) Number
         if (!setCode && !number) {
             const m = s.match(setNumTail);
             if (m) {
@@ -198,7 +179,6 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
             }
         }
 
-        // 4. Try set: or s:
         if (!setCode) {
             const m = s.match(setColonTail);
             if (m) {
@@ -209,7 +189,6 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
             }
         }
 
-        // 5. Try num: or cn:
         if (!number) {
             const m = s.match(numColonTail);
             if (m) {
@@ -220,7 +199,17 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
             }
         }
 
-        // 6. Generic cleanup
+        // Language between other tags ("Sol Ring lang:fr (C21) 263")
+        if (!language) {
+            const m = s.match(LANGUAGE_TAIL);
+            if (m) {
+                language = m[1].toLowerCase();
+                s = s.replace(LANGUAGE_TAIL, "").trim();
+                parsing = true;
+                continue;
+            }
+        }
+
         if (s.match(bracketTail)) {
             s = s.replace(bracketTail, "").trim();
             parsing = true;
@@ -239,13 +228,28 @@ export function parseLineToIntent(input: string, defaultQuantity: number = 1): I
         quantity,
         set: setCode,
         number,
+        ...(language && { language }),
         mpcId: mpcIdentifier,
         isToken,
-        sourcePreference: mpcIdentifier ? 'mpc' : undefined
+        sourcePreference: sourceOfNamed(mpcIdentifier)
     };
 }
 
-// Known deck categories for detection
+export function toIntent(line: ReadLine): ImportIntent {
+    return {
+        name: line.name,
+        quantity: line.quantity,
+        set: line.set,
+        number: line.number,
+        ...(line.lang && { language: line.lang }),
+        mpcId: line.picture,
+        isToken: !!line.token,
+        sourcePreference: sourceOfNamed(line.picture),
+        category: line.section,
+        line,
+    };
+}
+
 const KNOWN_CATEGORIES = ['mainboard', 'sideboard', 'maybeboard', 'commander', 'companion', 'tokens', 'main', 'side', 'deck'];
 
 function isKnownCategory(s: string): boolean {
@@ -254,17 +258,13 @@ function isKnownCategory(s: string): boolean {
 
 function normalizeCategory(s: string): string {
     const lower = s.toLowerCase().replace(/\s+/g, '');
-    // Map common variations
     if (lower === 'main' || lower === 'deck') return 'Mainboard';
     if (lower === 'side' || lower === 'sb') return 'Sideboard';
     if (lower === 'maybe') return 'Maybeboard';
     return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
 
-/**
- * Parses a full deck text into a list of ImportIntents.
- * Detects category headers (e.g., "// Sideboard", "Sideboard:") and propagates to cards.
- */
+/** Category headers ("// Sideboard", "Sideboard:", "SIDEBOARD") apply to the cards that follow. */
 export function parseDeckList(deckText: string): ImportIntent[] {
     const intents: ImportIntent[] = [];
     let currentCategory = 'Mainboard';
@@ -273,14 +273,12 @@ export function parseDeckList(deckText: string): ImportIntent[] {
         const trimmed = line.trim();
         if (!trimmed) return;
 
-        // Detect category headers: "// Sideboard", "Sideboard:", "SIDEBOARD", etc.
         const categoryMatch = trimmed.match(/^(?:\/\/\s*)?([a-zA-Z]+):?\s*$/);
         if (categoryMatch && isKnownCategory(categoryMatch[1])) {
             currentCategory = normalizeCategory(categoryMatch[1]);
-            return; // Don't parse this line as a card
+            return;
         }
 
-        // We can just use parseLineToIntent for each line, as it handles "4x Name" logic internally
         const intent = parseLineToIntent(trimmed);
         intent.category = currentCategory;
         intents.push(intent);
@@ -288,43 +286,12 @@ export function parseDeckList(deckText: string): ImportIntent[] {
     return intents;
 }
 
-/**
- * Factory to create an ImportIntent from an existing Card object (Scryfall/MPC/etc).
- */
-export function createIntentFromPreloaded(
-    cardData: ScryfallCard | PreloadedCardData,
-    options: {
-        quantity?: number,
-        isToken?: boolean,
-        category?: string,
-        targetCardId?: string,
-        linkedBackImageId?: string
-    } = {}
-): ImportIntent {
-    return {
-        name: cardData.name || "Unknown Card",
-        quantity: options.quantity ?? 1,
-        isToken: options.isToken ?? false,
-        category: options.category,
-        targetCardId: options.targetCardId,
-        linkedBackImageId: options.linkedBackImageId,
-        linkedBackSource: options.linkedBackImageId?.startsWith('cardback_') ? ImageSource.Cardback : undefined,
-        preloadedData: cardData,
-        sourcePreference: 'manual'
-    };
-}
-
-
-// --------------------------------------------------------------------------
-// MPC PARSING LOGIC helpers - Re-export from mpc.ts to avoid duplication
-// --------------------------------------------------------------------------
 export { inferCardNameFromFilename, extractDriveId };
 
 /**
- * Parses MPC XML Content into ImportIntents.
- * Resolves Global Cardbacks and specific card links.
+ * The global <cardback> is ignored: it is project-wide and must not create a linked back for each
+ * card. Cards without a back of their own use the app's default card back.
  */
-
 export function parseMpcXml(xmlContent: string): ImportIntent[] {
     const doc = new DOMParser().parseFromString(xmlContent, "text/xml");
     if (doc.getElementsByTagName("parsererror").length) {
@@ -333,8 +300,6 @@ export function parseMpcXml(xmlContent: string): ImportIntent[] {
 
     const order = doc.querySelector("order");
     if (!order) throw new Error("Invalid MPC XML: Missing <order> tag");
-
-    // Note: We ignore the global <cardback> element - cards will use the app's default cardback
 
     const backs = new Map<number, { backId: string; backName: string }>();
     for (const bc of Array.from(order.querySelectorAll("backs > card"))) {
@@ -371,12 +336,9 @@ export function parseMpcXml(xmlContent: string): ImportIntent[] {
         let linkedBackImageId: string | undefined = undefined;
         let linkedBackName: string | undefined = undefined;
 
-        // Check specific backs for this card's slots
         if (slots.length > 0) {
             const firstBack = backs.get(slots[0]);
 
-            // Validate all slots share the same back (common case)
-            // In complex MPC projects, different slots might have different backs
             if (slots.length > 1) {
                 const allSameBack = slots.every(slot => {
                     const back = backs.get(slot);
@@ -384,8 +346,6 @@ export function parseMpcXml(xmlContent: string): ImportIntent[] {
                 });
 
                 if (!allSameBack) {
-                    // Different backs per slot - use first slot's back
-                    // This is a rare edge case in complex MPC projects
                     console.warn(`[MPC XML] Card "${nameText || query}" has different backs per slot. Using first slot's back.`);
                 }
             }
@@ -395,11 +355,6 @@ export function parseMpcXml(xmlContent: string): ImportIntent[] {
                 linkedBackName = firstBack.backName;
             }
         }
-
-        // NOTE: We intentionally do NOT fall back to globalCardbackId here.
-        // The global MPC cardback is project-wide and should not create DFC-style
-        // linked back cards. Cards without specific backs will use the app's
-        // default cardback setting instead.
 
         const looksLikeFilename = /\.[a-z0-9]{2,4}$/i.test(nameText);
         const filename = looksLikeFilename ? nameText.trim() : undefined;
@@ -425,40 +380,4 @@ export function parseMpcXml(xmlContent: string): ImportIntent[] {
     }
 
     return items;
-}
-
-/**
- * Parses a Deck Builder URL (Moxfield/Archidekt) into ImportIntents.
- * Fetches the deck data from the API.
- */
-export async function parseDeckBuilderUrl(url: string): Promise<ImportIntent[]> {
-    const moxfieldId = extractMoxfieldDeckId(url);
-    if (moxfieldId) {
-        const deck = await fetchMoxfieldDeck(moxfieldId);
-        const cards = extractMoxfieldCards(deck);
-        return cards.map(c => ({
-            name: c.name,
-            set: c.set,
-            number: c.number,
-            quantity: c.quantity,
-            isToken: !!c.isToken,
-            category: c.category
-        }));
-    }
-
-    const archidektId = extractArchidektDeckId(url);
-    if (archidektId) {
-        const deck = await fetchArchidektDeck(archidektId);
-        const cards = extractArchidektCards(deck);
-        return cards.map(c => ({
-            name: c.name,
-            set: c.set,
-            number: c.number,
-            quantity: c.quantity,
-            isToken: !!c.isToken,
-            category: c.category
-        }));
-    }
-
-    throw new Error("Unsupported URL format");
 }

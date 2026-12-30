@@ -128,7 +128,49 @@ describe('Cardback Library', () => {
             const mpcCardback = cardbacks.find((c: CardbackOption) => c.id === 'cardback_mpc_abc123');
             expect(mpcCardback).toBeDefined();
             expect(mpcCardback?.origin).toBe('mpc');
-            expect(mpcCardback?.source).toBe('MPC (Saved)');
+            // Named after the source of community pictures, from the games' data
+            expect(mpcCardback?.source).toBe('MPC Autofill (saved)');
+        });
+    });
+
+    describe('a built-in card back without a file', () => {
+        const ROSE = 'cardback_builtin_mtg';
+        const own = new Blob(['rose'], { type: 'image/png' });
+        const stored = {
+            id: ROSE, sourceUrl: 'http://localhost/cardbacks/mtg.png', originalBlob: own, displayBlob: own, displayBlobDarkened: own,
+            hasBuiltInBleed: false, source: 'cardback' as const, displayBleedWidth: 0, displayVersion: 6,
+        };
+        beforeEach(() => vi.mocked(globalThis.fetch).mockClear());
+        const fetched = () => vi.mocked(globalThis.fetch).mock.calls.map(([url]) => String(url).split('/').pop());
+
+        it('is neither fetched nor listed in a new browser', async () => {
+            const cardbacks = await getAllCardbacks();
+            expect(cardbacks.map((cb) => cb.name)).toEqual(['Deckcut', 'Blank (No Back)']);
+            expect(fetched()).toEqual(['deckcut.png']);
+            expect(await db.cardbacks.get(ROSE)).toBeUndefined();
+        });
+
+        it('stays in the library of a browser that has its picture, as it was stored', async () => {
+            await db.cardbacks.put(stored);
+            const before = await db.cardbacks.get(ROSE);
+            const cardbacks = await getAllCardbacks();
+            expect(cardbacks.map((cb) => cb.name)).toEqual(['Rose', 'Deckcut', 'Blank (No Back)']);
+            expect(cardbacks[0]).toMatchObject({ id: ROSE, origin: 'builtin', source: 'Deckcut', hasBuiltInBleed: false, dpi: Infinity, isFullyIngested: true, imageUrl: 'blob://test-url' });
+            expect(await db.cardbacks.get(ROSE)).toEqual(before);
+            expect(fetched()).toEqual(['deckcut.png']);
+        });
+
+        it('is prepared again from its own picture when it was stored by an earlier version', async () => {
+            await db.cardbacks.put({ ...stored, displayVersion: 5, displayBlobDarkened: undefined });
+            await getAllCardbacks();
+            expect(await db.cardbacks.get(ROSE)).toMatchObject({ displayVersion: 6, hasBuiltInBleed: false, displayBleedWidth: 0, originalBlob: expect.anything(), displayBlobDarkened: expect.anything() });
+            expect(fetched()).toEqual(['deckcut.png']);
+        });
+
+        it('is not listed when its record has no picture', async () => {
+            await db.cardbacks.put({ id: ROSE, sourceUrl: stored.sourceUrl, hasBuiltInBleed: false });
+            expect((await getAllCardbacks()).map((cb) => cb.name)).toEqual(['Deckcut', 'Blank (No Back)']);
+            expect(fetched()).toEqual(['deckcut.png']);
         });
     });
 

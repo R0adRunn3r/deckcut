@@ -15,7 +15,6 @@ export interface UseShareSyncResult {
 export function useShareSync(): UseShareSyncResult {
     const currentProjectId = useProjectStore((state) => state.currentProjectId);
 
-    // Get current project to check if it was shared
     const project = useLiveQuery(async () => {
         if (!currentProjectId) return null;
         return db.projects.get(currentProjectId);
@@ -25,11 +24,9 @@ export function useShareSync(): UseShareSyncResult {
     const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
     const prevProjectId = useRef<string | null>(null);
 
-    // Watch for updates to lastSharedAt to trigger feedback
     useEffect(() => {
         if (!project) return;
 
-        // If project changed, just update state without feedback
         if (project.id !== prevProjectId.current) {
             setLastSyncedAt(project.lastSharedAt ?? null);
             setSyncStatus('idle');
@@ -37,7 +34,7 @@ export function useShareSync(): UseShareSyncResult {
             return;
         }
 
-        // Same project, but timestamp changed -> it was a sync!
+        // Same project with a new timestamp: it was just synced
         if (project.lastSharedAt && project.lastSharedAt !== lastSyncedAt) {
             setLastSyncedAt(project.lastSharedAt);
             setSyncStatus('synced');

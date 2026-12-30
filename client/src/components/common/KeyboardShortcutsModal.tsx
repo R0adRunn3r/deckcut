@@ -1,6 +1,3 @@
-/**
- * KeyboardShortcutsModal - Displays keyboard shortcuts help
- */
 import { useEffect } from 'react';
 import { Modal, ModalHeader, ModalBody } from 'flowbite-react';
 import { useKeyboardShortcutsStore } from '../../store/keyboardShortcuts';
@@ -52,12 +49,10 @@ export function KeyboardShortcutsModal() {
     const isOpen = useKeyboardShortcutsStore((state) => state.isOpen);
     const closeModal = useKeyboardShortcutsStore((state) => state.closeModal);
 
-    // Handle keyboard shortcuts to close modal
     useEffect(() => {
         if (!isOpen) return;
 
         const handleKeyDown = (e: KeyboardEvent) => {
-            // Close on Escape only
             if (e.key === 'Escape') {
                 e.preventDefault();
                 closeModal();
@@ -82,7 +77,7 @@ export function KeyboardShortcutsModal() {
                         <ShortcutRow key={i} shortcut={shortcut} />
                     ))}
                 </div>
-                <p className="mt-4 text-xs text-gray-500 dark:text-gray-400">
+                <p className="mt-4 text-xs text-gray-500 dark:text-gray-300">
                     On macOS, use ⌘ Cmd instead of Ctrl
                 </p>
             </ModalBody>

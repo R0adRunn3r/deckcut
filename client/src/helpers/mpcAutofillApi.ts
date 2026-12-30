@@ -2,10 +2,11 @@ import { API_BASE } from "../constants";
 import { getMpcImageUrl } from "./mpc";
 import { debugLog } from "./debug";
 import { parseMpcCardName } from "./mpcUtils";
+import { whenServerKnown } from "../store/serverStatus";
 
-/**
- * MPC Autofill card data from the community database
- */
+// MPC Autofill is reached through the Deckcut server. Without one, every call
+// below returns an empty result instead of sending a request that would fail.
+
 export interface MpcAutofillCard {
     identifier: string;
     name: string;
@@ -25,13 +26,6 @@ interface MpcBatchSearchResponse {
     error?: string;
 }
 
-/**
- * Search MPC Autofill for custom card art
- * @param query Card name to search for
- * @param cardType Type of card to search (default: CARD)
- * @param fuzzySearch Enable fuzzy/approximate name matching (default: true)
- * @returns Array of matching MPC cards
- */
 export async function searchMpcAutofill(
     query: string,
     cardType: "CARD" | "CARDBACK" | "TOKEN" = "CARD",
@@ -40,10 +34,10 @@ export async function searchMpcAutofill(
     if (!query.trim()) {
         return [];
     }
+    if (!(await whenServerKnown())) return [];
 
     const normalizedQuery = query.trim().toLowerCase();
 
-    // Check client cache first (cache key includes fuzzy setting)
     const { getCachedMpcSearch, cacheMpcSearch } = await import('./mpcSearchCache');
     const cacheKey = `${normalizedQuery}:${fuzzySearch ? 'fuzzy' : 'exact'}`;
     const cached = await getCachedMpcSearch(cacheKey, cardType);
@@ -57,13 +51,11 @@ export async function searchMpcAutofill(
 
         const cardMap = await fetchMpcCardDetails(ids);
 
-        // Parse card names to extract base names
         const cards = Object.values(cardMap).map((card) => ({
             ...card,
             name: parseMpcCardName(card.name, card.name),
         }));
 
-        // Store in client cache
         if (cards.length > 0) {
             await cacheMpcSearch(cacheKey, cardType, cards);
         }
@@ -75,14 +67,12 @@ export async function searchMpcAutofill(
     }
 }
 
-/**
- * Get identifiers matching a query from MPC Autofill.
- */
 export async function searchMpcIdentifiers(
     query: string,
     cardType: "CARD" | "CARDBACK" | "TOKEN" = "CARD",
     fuzzySearch: boolean = true
 ): Promise<string[]> {
+    if (!(await whenServerKnown())) return [];
     try {
         const response = await fetch(`${API_BASE}/api/mpcfill/ids`, {
             method: "POST",
@@ -103,13 +93,11 @@ export async function searchMpcIdentifiers(
     }
 }
 
-/**
- * Fetch full card details for a batch of identifiers.
- */
 export async function fetchMpcCardDetails(
     identifiers: string[]
 ): Promise<Record<string, MpcAutofillCard>> {
     if (identifiers.length === 0) return {};
+    if (!(await whenServerKnown())) return {};
 
     try {
         const response = await fetch(`${API_BASE}/api/mpcfill/details`, {
@@ -131,10 +119,8 @@ export async function fetchMpcCardDetails(
     }
 }
 
-/**
- * Fetch the prebuilt list of all cardbacks from the server.
- */
 export async function fetchPrebuiltCardbacks(): Promise<Record<string, MpcAutofillCard>> {
+    if (!(await whenServerKnown())) return {};
     try {
         const response = await fetch(`${API_BASE}/api/mpcfill/cardbacks`);
         if (!response.ok) {
@@ -149,13 +135,7 @@ export async function fetchPrebuiltCardbacks(): Promise<Record<string, MpcAutofi
     }
 }
 
-/**
- * Batch search MPC Autofill for multiple cards
- * Uses client cache for each query - only fetches uncached from server
- * @param queries Array of card names to search for
- * @param cardType Type of card to search (default: CARD)
- * @returns Object mapping queries to matching MPC cards
- */
+/** Matches by query. Only the queries missing from the client cache are sent to the server. */
 export async function batchSearchMpcAutofill(
     queries: string[],
     cardType: "CARD" | "CARDBACK" | "TOKEN" = "CARD"
@@ -163,13 +143,13 @@ export async function batchSearchMpcAutofill(
     if (queries.length === 0) {
         return {};
     }
+    if (!(await whenServerKnown())) return {};
 
     const { getCachedMpcSearch, cacheMpcSearch } = await import('./mpcSearchCache');
     const results: Record<string, MpcAutofillCard[]> = {};
     const uncachedQueries: string[] = [];
 
-    // Batch search always uses fuzzy=true, so cache key includes :fuzzy suffix
-    // Check cache for each query first
+    // Batch searches are always fuzzy: same cache keys as searchMpcAutofill
     for (const query of queries) {
         const cacheKey = `${query.trim().toLowerCase()}:fuzzy`;
         const cached = await getCachedMpcSearch(cacheKey, cardType);
@@ -203,8 +183,6 @@ export async function batchSearchMpcAutofill(
 
         const data: MpcBatchSearchResponse = await response.json();
 
-        // Cache and merge results (batch always uses fuzzy=true)
-        // Parse card names to extract base names (strips { } and ( ) suffixes)
         for (const [query, rawCards] of Object.entries(data.results || {})) {
             const parsedCards = rawCards.map((card) => ({
                 ...card,
@@ -224,12 +202,7 @@ export async function batchSearchMpcAutofill(
     }
 }
 
-/**
- * Get the image URL for an MPC card.
- * - For thumbnails (small/large): returns the MPC Autofill CDN URL directly,
- *   bypassing our server proxy to avoid overwhelming it with concurrent requests.
- * - For full-res: uses the server proxy which handles Google Drive fallback and caching.
- */
+/** Thumbnails come from the MPC Autofill CDN, to spare the server; full size from the server, which handles the Google Drive fallback and caching. */
 export function getMpcAutofillImageUrl(identifier: string, size: "small" | "large" | "full" = "full"): string {
     if (size !== "full") {
         return `https://img.mpcautofill.com/${identifier}-${size}-google_drive`;
@@ -237,40 +210,28 @@ export function getMpcAutofillImageUrl(identifier: string, size: "small" | "larg
     return getMpcImageUrl(identifier, size) || "";
 }
 
-/**
- * Extract MPC identifier from an imageId.
- * Handles both formats:
- * - Full URL: "/api/cards/images/mpc?id=abc123" -> "abc123"
- * - Bare identifier after parseImageIdFromUrl: "abc123" -> "abc123"
- * Returns null if not an MPC image.
- */
+/** Accepts "/api/cards/images/mpc?id=abc123" and the bare identifier; null when it is not an MPC image. */
 export function extractMpcIdentifierFromImageId(imageId?: string): string | null {
     if (!imageId) return null;
 
-    // If it contains the full MPC URL path, extract from that
     if (imageId.includes('/api/cards/images/mpc?id=')) {
         const match = imageId.match(/id=([^&]+)/);
         return match ? match[1] : null;
     }
 
-    // Exclude known internal prefixes
     if (imageId.startsWith('cardback_') || imageId.startsWith('scryfall_') || imageId.startsWith('local_')) {
         return null;
     }
 
-    // Exclude SHA-256 hashes used for custom uploaded images
-    // Can be: 64 hex chars alone, OR with suffix like "-mpc", "-std"
+    // Uploads: a SHA-256 hash, with or without a suffix such as "-mpc" or "-std"
     if (/^[a-f0-9]{64}(-[a-z]+)?$/i.test(imageId)) {
         return null;
     }
 
-    // If imageId is a bare identifier (alphanumeric, typical MPC format)
-    // Relaxed check: at least 15 chars (Google Drive IDs are 33, hashes 32)
-    // Reverting to 15 to avoid very short collisions, but keeping it flexible.
+    // Google Drive ids have 33 characters; the minimum of 15 only excludes short ids of other kinds
     if (/^[a-zA-Z0-9_-]{15,}$/.test(imageId)) {
         return imageId;
     }
 
-    // Not an MPC image (e.g., Scryfall URL)
     return null;
 }

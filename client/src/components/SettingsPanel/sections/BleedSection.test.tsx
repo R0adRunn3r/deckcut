@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import React from 'react';
 
-// Mock hoisted values
 const mockState = vi.hoisted(() => ({
     bleedEdgeWidth: 3,
     bleedEdge: true,
@@ -12,6 +11,10 @@ const mockState = vi.hoisted(() => ({
     withBleedTargetAmount: 3,
     noBleedTargetMode: 'global' as 'global' | 'manual' | 'none',
     noBleedTargetAmount: 3,
+    bleedFill: 'extend' as 'extend' | 'mirror' | 'mirror-soft' | 'solid',
+    bleedSolidMode: 'border' as 'border' | 'fixed',
+    bleedSolidColor: '#000000',
+    keepTransparency: true,
 }));
 
 const mockSetters = vi.hoisted(() => ({
@@ -23,42 +26,19 @@ const mockSetters = vi.hoisted(() => ({
     setWithBleedTargetAmount: vi.fn(),
     setNoBleedTargetMode: vi.fn(),
     setNoBleedTargetAmount: vi.fn(),
+    setBleedFill: vi.fn(),
+    setBleedSolidMode: vi.fn(),
+    setBleedSolidColor: vi.fn(),
+    setKeepTransparency: vi.fn(),
 }));
 
 vi.mock('@/store/settings', () => ({
-    useSettingsStore: vi.fn((selector) => {
-        const state = {
-            bleedEdgeWidth: mockState.bleedEdgeWidth,
-            bleedEdge: mockState.bleedEdge,
-            bleedEdgeUnit: mockState.bleedEdgeUnit,
-            withBleedSourceAmount: mockState.withBleedSourceAmount,
-            withBleedTargetMode: mockState.withBleedTargetMode,
-            withBleedTargetAmount: mockState.withBleedTargetAmount,
-            noBleedTargetMode: mockState.noBleedTargetMode,
-            noBleedTargetAmount: mockState.noBleedTargetAmount,
-            ...mockSetters,
-        };
-        return selector(state);
-    }),
-}));
-
-vi.mock('flowbite-react', () => ({
-    Label: ({ children, htmlFor, className }: { children: React.ReactNode; htmlFor?: string; className?: string }) => (
-        <label htmlFor={htmlFor} className={className}>{children}</label>
-    ),
-    Select: ({ value, onChange, disabled, children, className }: { value: string; onChange: (e: { target: { value: string } }) => void; disabled?: boolean; children: React.ReactNode; className?: string; sizing?: string }) => (
-        <select data-testid="unit-select" value={value} onChange={onChange} disabled={disabled} className={className}>
-            {children}
-        </select>
-    ),
-    Checkbox: ({ id, checked, onChange }: { id: string; checked: boolean; onChange: (e: { target: { checked: boolean } }) => void }) => (
-        <input type="checkbox" id={id} data-testid={id} checked={checked} onChange={(e) => onChange({ target: { checked: e.target.checked } })} />
-    ),
+    useSettingsStore: vi.fn((selector) => selector({ ...mockState, ...mockSetters })),
 }));
 
 vi.mock('@/components/common', () => ({
-    NumberInput: React.forwardRef(({ disabled, defaultValue, onChange, onBlur, className, step }: { disabled?: boolean; defaultValue?: number; onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void; onBlur?: () => void; className?: string; step?: number }, ref: React.Ref<HTMLInputElement>) => (
-        <input ref={ref} data-testid="bleed-width-input" type="number" disabled={disabled} defaultValue={defaultValue} onChange={onChange} onBlur={onBlur} className={className} step={step} />
+    NumberInput: React.forwardRef(({ id, disabled, defaultValue, onChange, onBlur }: { id?: string; disabled?: boolean; defaultValue?: number; onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void; onBlur?: () => void }, ref: React.Ref<HTMLInputElement>) => (
+        <input ref={ref} id={id} type="number" disabled={disabled} defaultValue={defaultValue} onChange={onChange} onBlur={onBlur} />
     )),
 }));
 
@@ -74,182 +54,192 @@ vi.mock('@/hooks/useInputHooks', () => ({
     }),
 }));
 
-vi.mock('lucide-react', () => ({
-    ChevronDown: () => <span data-testid="chevron-down">▼</span>,
-    ChevronUp: () => <span data-testid="chevron-up">▲</span>,
-}));
-
 vi.mock('@/components/CardEditorModal/SourceBleedInput', () => ({
-    SourceBleedInput: ({ valueMm, onChangeMm }: { valueMm: number; onChangeMm: (v: number) => void }) => (
-        <div data-testid="source-bleed-input" data-value={valueMm}>
-            <input type="number" onChange={(e) => onChangeMm(parseFloat(e.target.value))} />
-        </div>
-    ),
+    SourceBleedInput: ({ label }: { label?: string }) => <div data-testid="source-bleed-input">{label}</div>,
 }));
 
 vi.mock('@/components/CardEditorModal/BleedModeControl', () => ({
-    BleedModeControl: ({ idPrefix, mode, onModeChange, amount, onAmountChange }: { idPrefix: string; mode: string; onModeChange: (m: string) => void; amount: number; onAmountChange: (v: number) => void; groupName?: string }) => (
-        <div data-testid={`bleed-mode-control-${idPrefix}`} data-mode={mode} data-amount={amount}>
-            <button onClick={() => onModeChange('manual')}>Manual</button>
-            <input type="number" onChange={(e) => onAmountChange(parseFloat(e.target.value))} />
-        </div>
+    BleedModeControl: ({ idPrefix, defaultLabel, manualLabel, noneLabel }: { idPrefix: string; defaultLabel?: React.ReactNode; manualLabel?: React.ReactNode; noneLabel?: string }) => (
+        <div data-testid={`bleed-mode-control-${idPrefix}`}>{defaultLabel} / {manualLabel} / {noneLabel}</div>
     ),
 }));
 
 import { BleedSection } from './BleedSection';
-import { CONSTANTS } from '@/constants/commonConstants';
+
+const typeGroup = () => screen.getByRole('radiogroup', { name: 'Bleed type' });
+const typeRadio = (name: string) => within(typeGroup()).getByRole('radio', { name: new RegExp(`^${name}`) });
 
 describe('BleedSection', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mockState.bleedEdge = true;
-        mockState.bleedEdgeWidth = 3;
-        mockState.bleedEdgeUnit = 'mm';
-    });
-
-    describe('rendering', () => {
-        it('should render heading', () => {
-            render(<BleedSection />);
-            expect(screen.getByText('Bleed Settings')).toBeDefined();
-        });
-
-        it('should render Bleed Width label and input', () => {
-            render(<BleedSection />);
-            expect(screen.getByText('Bleed Width')).toBeDefined();
-            expect(screen.getByTestId('bleed-width-input')).toBeDefined();
-        });
-
-        it('should render Enable Bleed Edge checkbox', () => {
-            render(<BleedSection />);
-            expect(screen.getByText('Enable Bleed Edge')).toBeDefined();
-            expect(screen.getByTestId('bleed-edge')).toBeDefined();
-        });
-
-        it('should render collapsible section headers', () => {
-            render(<BleedSection />);
-            expect(screen.getByText('Images With Bleed Settings')).toBeDefined();
-            expect(screen.getByText('Images Without Bleed Settings')).toBeDefined();
+        Object.assign(mockState, {
+            bleedEdge: true,
+            bleedEdgeWidth: 3,
+            bleedEdgeUnit: 'mm',
+            bleedFill: 'extend',
+            bleedSolidMode: 'border',
+            bleedSolidColor: '#000000',
+            keepTransparency: true,
         });
     });
 
-    describe('bleed edge toggle', () => {
-        it('should call setBleedEdge when checkbox changes', () => {
+    describe('transparent areas', () => {
+        it.each([[true, true], [true, false], [false, true]])('has a switch of its own, the same with bleed on (%s) or off', (bleedEdge, keepTransparency) => {
+            Object.assign(mockState, { bleedEdge, keepTransparency });
             render(<BleedSection />);
-            const checkbox = screen.getByTestId('bleed-edge');
-            fireEvent.click(checkbox);
-            expect(mockSetters.setBleedEdge).toHaveBeenCalled();
+            const sw = screen.getByRole('switch', { name: 'Keep transparent areas' });
+            expect(sw).toBeEnabled();
+            expect(sw).toHaveAttribute('aria-checked', String(keepTransparency));
+            expect(sw).toHaveAccessibleDescription('In pictures you upload, nothing is printed there, nor in the bleed beside them.');
+            // Between the bleed type and the rules by image source
+            expect(typeGroup().compareDocumentPosition(sw) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(screen.getByText('By image source').compareDocumentPosition(sw) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+            fireEvent.click(sw);
+            expect(mockSetters.setKeepTransparency).toHaveBeenCalledWith(!keepTransparency);
+        });
+    });
+
+    describe('bleed on or off', () => {
+        it('has a switch that turns bleed off', () => {
+            render(<BleedSection />);
+            const sw = screen.getByRole('switch', { name: 'Print with bleed' });
+            expect(sw).toHaveAttribute('aria-checked', 'true');
+            fireEvent.click(sw);
+            expect(mockSetters.setBleedEdge).toHaveBeenCalledWith(false);
         });
 
-        it('should disable inputs when bleed edge is off', () => {
+        it('when off, says so and disables the width, unit and type, explaining why', () => {
             mockState.bleedEdge = false;
             render(<BleedSection />);
-            const input = screen.getByTestId('bleed-width-input') as HTMLInputElement;
-            expect(input.disabled).toBe(true);
+            expect(screen.getByText(/Bleed is off: cards print at their cut size/)).toBeInTheDocument();
+            expect(screen.getByLabelText('Bleed width')).toBeDisabled();
+            expect(screen.getByRole('combobox', { name: 'Unit' })).toBeDisabled();
+            for (const name of ['Extend the edge', 'Mirror', 'Soft mirror', 'Solid colour']) {
+                expect(typeRadio(name)).toBeDisabled();
+            }
+            expect(typeGroup()).toHaveAccessibleDescription('Turn bleed on to choose how it is filled.');
         });
     });
 
-    describe('unit conversion', () => {
-        it('should call setBleedEdgeUnit when unit changes', () => {
+    describe('bleed width', () => {
+        it('changes the width', () => {
             render(<BleedSection />);
-            const select = screen.getByTestId('unit-select');
-            fireEvent.change(select, { target: { value: 'in' } });
+            fireEvent.change(screen.getByLabelText('Bleed width'), { target: { value: '5' } });
+            expect(mockSetters.setBleedEdgeWidth).toHaveBeenCalledWith(5);
+        });
+
+        it('keeps the same length when the unit changes to inches', () => {
+            mockState.bleedEdgeWidth = 25.4;
+            render(<BleedSection />);
+            fireEvent.change(screen.getByRole('combobox', { name: 'Unit' }), { target: { value: 'in' } });
+            expect(mockSetters.setBleedEdgeWidth).toHaveBeenCalledWith(1);
             expect(mockSetters.setBleedEdgeUnit).toHaveBeenCalledWith('in');
         });
 
-        it('should convert mm to inches when switching to inches', () => {
-            mockState.bleedEdgeWidth = 25.4; // 1 inch in mm
-            mockState.bleedEdgeUnit = 'mm';
-            render(<BleedSection />);
-            const select = screen.getByTestId('unit-select');
-            fireEvent.change(select, { target: { value: 'in' } });
-            // Should convert 25.4mm to in via DISPLAY_MM_TO_PX
-            const expected = parseFloat((25.4 / CONSTANTS.DISPLAY_MM_TO_PX).toFixed(3));
-            expect(mockSetters.setBleedEdgeWidth).toHaveBeenCalledWith(expected);
-        });
-
-        it('should convert inches to mm when switching to mm', () => {
-            mockState.bleedEdgeWidth = 1; // 1 inch
+        it('keeps the same length when the unit changes to millimetres', () => {
+            mockState.bleedEdgeWidth = 0.5;
             mockState.bleedEdgeUnit = 'in';
             render(<BleedSection />);
-            const select = screen.getByTestId('unit-select');
-            fireEvent.change(select, { target: { value: 'mm' } });
-            // Should convert 1 inch to mm via DISPLAY_MM_TO_PX
-            const expected = parseFloat((1 * CONSTANTS.DISPLAY_MM_TO_PX).toFixed(2));
-            expect(mockSetters.setBleedEdgeWidth).toHaveBeenCalledWith(expected);
-        });
-
-        it('should not convert when selecting same unit', () => {
-            mockState.bleedEdgeUnit = 'mm';
-            render(<BleedSection />);
-            const select = screen.getByTestId('unit-select');
-            fireEvent.change(select, { target: { value: 'mm' } });
-            // setBleedEdgeWidth should NOT be called for conversion
-            // but setBleedEdgeUnit might still be called
-            expect(mockSetters.setBleedEdgeUnit).toHaveBeenCalledWith('mm');
+            fireEvent.change(screen.getByRole('combobox', { name: 'Unit' }), { target: { value: 'mm' } });
+            expect(mockSetters.setBleedEdgeWidth).toHaveBeenCalledWith(12.7);
         });
     });
 
-    describe('collapsible sections', () => {
-        it('should show chevron down initially for with bleed section', () => {
+    describe('bleed type', () => {
+        it('offers the four types, each with a line on when it suits, the current one chosen', () => {
+            mockState.bleedFill = 'mirror';
             render(<BleedSection />);
-            expect(screen.getAllByTestId('chevron-down').length).toBeGreaterThan(0);
+            expect(within(typeGroup()).getAllByRole('radio')).toHaveLength(4);
+            expect(typeRadio('Mirror')).toBeChecked();
+            expect(typeRadio('Extend the edge')).not.toBeChecked();
+            expect(screen.getByText('Reflects the picture across the cut. Best for full-art cards and textures.')).toBeInTheDocument();
         });
 
-        it('should expand with bleed section when clicked', () => {
+        it('choosing a type sets it for the project', () => {
             render(<BleedSection />);
-            const button = screen.getByText('Images With Bleed Settings');
+            fireEvent.click(typeRadio('Soft mirror'));
+            expect(mockSetters.setBleedFill).toHaveBeenCalledWith('mirror-soft');
+        });
+
+        it('shows nothing about colour unless the type is solid', () => {
+            render(<BleedSection />);
+            expect(screen.queryByRole('radiogroup', { name: 'Colour' })).not.toBeInTheDocument();
+            expect(screen.queryByLabelText('Choose a colour')).not.toBeInTheDocument();
+        });
+    });
+
+    describe('solid colour', () => {
+        beforeEach(() => { mockState.bleedFill = 'solid'; });
+
+        it('takes each card\'s border colour by default, with no colour field', () => {
+            render(<BleedSection />);
+            const source = screen.getByRole('radiogroup', { name: 'Colour' });
+            expect(within(source).getByRole('radio', { name: "From each card's border" })).toBeChecked();
+            expect(screen.getByText(/Each card takes the main colour of its own border/)).toBeInTheDocument();
+            expect(screen.queryByLabelText('Choose a colour')).not.toBeInTheDocument();
+        });
+
+        it('switches to one colour for all', () => {
+            render(<BleedSection />);
+            fireEvent.click(screen.getByRole('radio', { name: 'One colour for all' }));
+            expect(mockSetters.setBleedSolidMode).toHaveBeenCalledWith('fixed');
+        });
+
+        it('with one colour for all, shows the colour as text and lets it be typed or picked from quick colours', () => {
+            mockState.bleedSolidMode = 'fixed';
+            mockState.bleedSolidColor = '#2f7d4a';
+            render(<BleedSection />);
+            expect(screen.getByLabelText('Choose a colour')).toBeInTheDocument();
+            const hex = screen.getByLabelText('Hex') as HTMLInputElement;
+            expect(hex.value).toBe('#2f7d4a');
+
+            fireEvent.change(hex, { target: { value: '#204060' } });
+            fireEvent.keyDown(hex, { key: 'Enter' });
+            expect(mockSetters.setBleedSolidColor).toHaveBeenCalledWith('#204060');
+
+            fireEvent.click(screen.getByRole('button', { name: 'White (#ffffff)' }));
+            expect(mockSetters.setBleedSolidColor).toHaveBeenCalledWith('#ffffff');
+        });
+
+        it('its little picture shows the one colour, or a neutral grey when each card takes its own border\'s', () => {
+            const band = () => typeRadio('Solid colour').closest('label')!.querySelector('rect[stroke]');
+            const { unmount } = render(<BleedSection />);
+            expect(band()).toHaveAttribute('fill', '#8c939d');
+            unmount();
+            mockState.bleedSolidMode = 'fixed';
+            mockState.bleedSolidColor = '#ffffff';
+            render(<BleedSection />);
+            expect(band()).toHaveAttribute('fill', '#ffffff');
+        });
+
+        it('says so when the typed text is not a colour, and saves nothing', () => {
+            mockState.bleedSolidMode = 'fixed';
+            render(<BleedSection />);
+            const hex = screen.getByLabelText('Hex');
+            fireEvent.change(hex, { target: { value: 'green' } });
+            fireEvent.blur(hex);
+            expect(hex).toHaveAttribute('aria-invalid', 'true');
+            expect(screen.getByText(/That is not a colour/)).toBeInTheDocument();
+            expect(mockSetters.setBleedSolidColor).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('by image source', () => {
+        it('keeps images with bleed built in closed until asked', () => {
+            render(<BleedSection />);
+            const button = screen.getByRole('button', { name: /Images with bleed built in/ });
+            expect(button).toHaveAttribute('aria-expanded', 'false');
+            expect(screen.queryByTestId('source-bleed-input')).not.toBeInTheDocument();
             fireEvent.click(button);
-            expect(screen.getByTestId('source-bleed-input')).toBeDefined();
-            expect(screen.getByTestId('bleed-mode-control-wb')).toBeDefined();
+            expect(button).toHaveAttribute('aria-expanded', 'true');
+            expect(screen.getByTestId('source-bleed-input')).toHaveTextContent('Bleed already in the image');
+            expect(screen.getByTestId('bleed-mode-control-wb')).toHaveTextContent('Same as the bleed width above / A different width / No bleed');
         });
 
-        it('should expand no bleed section when clicked', () => {
+        it('opens images without bleed', () => {
             render(<BleedSection />);
-            const button = screen.getByText('Images Without Bleed Settings');
-            fireEvent.click(button);
-            expect(screen.getByTestId('bleed-mode-control-nb')).toBeDefined();
-        });
-
-        it('should show chevron up when expanded', () => {
-            render(<BleedSection />);
-            const button = screen.getByText('Images With Bleed Settings');
-            fireEvent.click(button);
-            expect(screen.getByTestId('chevron-up')).toBeDefined();
-        });
-    });
-
-    describe('with bleed settings', () => {
-        beforeEach(() => {
-            render(<BleedSection />);
-            fireEvent.click(screen.getByText('Images With Bleed Settings'));
-        });
-
-        it('should render SourceBleedInput', () => {
-            expect(screen.getByTestId('source-bleed-input')).toBeDefined();
-        });
-
-        it('should render BleedModeControl with wb prefix', () => {
-            expect(screen.getByTestId('bleed-mode-control-wb')).toBeDefined();
-        });
-    });
-
-    describe('no bleed settings', () => {
-        beforeEach(() => {
-            render(<BleedSection />);
-            fireEvent.click(screen.getByText('Images Without Bleed Settings'));
-        });
-
-        it('should render BleedModeControl with nb prefix', () => {
-            expect(screen.getByTestId('bleed-mode-control-nb')).toBeDefined();
-        });
-    });
-
-    describe('bleed width input', () => {
-        it('should call setBleedEdgeWidth when input value changes', () => {
-            render(<BleedSection />);
-            const input = screen.getByTestId('bleed-width-input');
-            fireEvent.change(input, { target: { value: '5' } });
-            expect(mockSetters.setBleedEdgeWidth).toHaveBeenCalledWith(5);
+            fireEvent.click(screen.getByRole('button', { name: /Images without bleed/ }));
+            expect(screen.getByTestId('bleed-mode-control-nb')).toBeInTheDocument();
         });
     });
 });

@@ -1,9 +1,6 @@
 import { create } from "zustand";
 import { generateUUID } from "../helpers/uuid";
 
-/**
- * Action types that can be undone/redone
- */
 export type ActionType =
     | "ADD_CARDS"
     | "DELETE_CARD"
@@ -17,17 +14,12 @@ export type ActionType =
     | "CHANGE_SETTING"
     | "UPDATE_BLEED_SETTINGS";
 
-/**
- * Represents an undoable action in the history
- */
 export interface UndoableAction {
     id: string;
     type: ActionType;
     timestamp: number;
     description: string;
-    /** Function to reverse this action */
     undo: () => Promise<void>;
-    /** Function to replay this action */
     redo: () => Promise<void>;
 }
 
@@ -36,126 +28,186 @@ const MAX_HISTORY_SIZE = 50;
 interface UndoRedoState {
     undoStack: UndoableAction[];
     redoStack: UndoableAction[];
-    isPerformingAction: boolean; // Prevents recording during undo/redo
+    isPerformingAction: boolean; // blocks recording during undo/redo
+    /** Changes not recorded yet, e.g. a size being typed (helpers/undoableSettings.ts). An undo records them first, so they count as undoable. */
+    pendingSteps: number;
 }
 
 interface UndoRedoActions {
-    /** Push a new undoable action onto the stack */
-    pushAction: (action: Omit<UndoableAction, "id" | "timestamp">) => void;
-    /** Undo the last action */
+    /** Returns the action's id; undefined when it is not recorded. */
+    pushAction: (action: Omit<UndoableAction, "id" | "timestamp">) => string | undefined;
+    /** Updates the last action's description after more was added to it. Returns false, changing nothing, when it is no longer the last. */
+    growLastAction: (id: string, description: string) => boolean;
+    /** Updates an action's description after part of it was removed; null removes the action. */
+    shrinkAction: (id: string, description: string | null) => void;
     undo: () => Promise<void>;
-    /** Redo the last undone action */
     redo: () => Promise<void>;
-    /** Check if undo is available */
     canUndo: () => boolean;
-    /** Check if redo is available */
     canRedo: () => boolean;
-    /** Clear all history (called on "Clear All Cards") */
     clearHistory: () => void;
-    /** Get the description of the action that would be undone */
     getUndoDescription: () => string | null;
-    /** Get the description of the action that would be redone */
     getRedoDescription: () => string | null;
+    /**
+     * Undoes or redoes until `position` actions are applied: 0 is the state before the oldest recorded action,
+     * `undoStack.length` the current one. Stops at the first step that fails.
+     */
+    goTo: (position: number) => Promise<void>;
+    /** Runs before every undo and redo. Returns the unsubscribe function. */
+    onBeforeRun: (callback: () => void) => () => void;
+    /** Runs when the history is cleared. Returns the unsubscribe function. */
+    onClear: (callback: () => void) => () => void;
+    setPendingSteps: (count: number) => void;
 }
 
 type UndoRedoStore = UndoRedoState & UndoRedoActions;
 
-export const useUndoRedoStore = create<UndoRedoStore>()((set, get) => ({
-    undoStack: [],
-    redoStack: [],
-    isPerformingAction: false,
+/** Steps from the current position to `position`: negative is undo, positive is redo. Clamped to the history. */
+export function stepsToPosition(undoCount: number, redoCount: number, position: number): number {
+    const target = Math.max(0, Math.min(undoCount + redoCount, Math.floor(position)));
+    return target - undoCount;
+}
 
-    pushAction: (action) => {
-        // Don't record actions during undo/redo operations
-        if (get().isPerformingAction) return;
+/** Record pending changes here, so an undo takes those back and not the step before them. */
+const beforeRun = new Set<() => void>();
 
-        const newAction: UndoableAction = {
-            ...action,
-            id: generateUUID(),
-            timestamp: Date.now(),
-        };
+/** Drop pending changes here: they belong to the cleared history. */
+const afterClear = new Set<() => void>();
 
-        set((state) => {
-            const newUndoStack = [...state.undoStack, newAction];
-            // Trim to max size
-            if (newUndoStack.length > MAX_HISTORY_SIZE) {
-                newUndoStack.shift();
+export const useUndoRedoStore = create<UndoRedoStore>()((set, get) => {
+    /** Callers must set isPerformingAction. Returns false when there is nothing to do or the step failed. */
+    const step = async (direction: "undo" | "redo"): Promise<boolean> => {
+        const { undoStack, redoStack } = get();
+        const source = direction === "undo" ? undoStack : redoStack;
+        if (source.length === 0) return false;
+
+        const action = source[source.length - 1];
+        try {
+            if (direction === "undo") {
+                await action.undo();
+                set((state) => ({
+                    undoStack: state.undoStack.slice(0, -1),
+                    redoStack: [...state.redoStack, action],
+                }));
+            } else {
+                await action.redo();
+                set((state) => ({
+                    redoStack: state.redoStack.slice(0, -1),
+                    undoStack: [...state.undoStack, action],
+                }));
             }
-            return {
-                undoStack: newUndoStack,
-                // Clear redo stack when new action is performed
-                redoStack: [],
+            return true;
+        } catch (error) {
+            console.error(`[UndoRedo] Failed to ${direction} action:`, error);
+            return false;
+        }
+    };
+
+    const run = async (direction: "undo" | "redo", count: number) => {
+        if (count <= 0 || get().isPerformingAction) return;
+        for (const callback of beforeRun) callback();
+        set({ isPerformingAction: true });
+        try {
+            for (let i = 0; i < count; i++) {
+                if (!(await step(direction))) break;
+            }
+        } finally {
+            set({ isPerformingAction: false });
+        }
+    };
+
+    return {
+        undoStack: [],
+        redoStack: [],
+        isPerformingAction: false,
+        pendingSteps: 0,
+
+        pushAction: (action) => {
+            if (get().isPerformingAction) return undefined;
+
+            const newAction: UndoableAction = {
+                ...action,
+                id: generateUUID(),
+                timestamp: Date.now(),
             };
-        });
-    },
 
-    undo: async () => {
-        const { undoStack, isPerformingAction } = get();
-        if (undoStack.length === 0 || isPerformingAction) return;
+            set((state) => {
+                const newUndoStack = [...state.undoStack, newAction];
+                if (newUndoStack.length > MAX_HISTORY_SIZE) {
+                    newUndoStack.shift();
+                }
+                return {
+                    undoStack: newUndoStack,
+                    redoStack: [],
+                };
+            });
+            return newAction.id;
+        },
 
-        const action = undoStack[undoStack.length - 1];
+        growLastAction: (id, description) => {
+            const { undoStack, isPerformingAction } = get();
+            if (isPerformingAction || undoStack[undoStack.length - 1]?.id !== id) return false;
+            // Like any new action, this discards the redo stack
+            set({ undoStack: [...undoStack.slice(0, -1), { ...undoStack[undoStack.length - 1], description }], redoStack: [] });
+            return true;
+        },
 
-        set({ isPerformingAction: true });
+        shrinkAction: (id, description) => {
+            const revised = (stack: UndoableAction[]) => (description === null
+                ? stack.filter((action) => action.id !== id)
+                : stack.map((action) => (action.id === id ? { ...action, description } : action)));
+            set(({ undoStack, redoStack }) => ({ undoStack: revised(undoStack), redoStack: revised(redoStack) }));
+        },
 
-        try {
-            await action.undo();
+        onBeforeRun: (callback) => {
+            beforeRun.add(callback);
+            return () => { beforeRun.delete(callback); };
+        },
 
-            set((state) => ({
-                undoStack: state.undoStack.slice(0, -1),
-                redoStack: [...state.redoStack, action],
-            }));
-        } catch (error) {
-            console.error("[UndoRedo] Failed to undo action:", error);
-        } finally {
-            set({ isPerformingAction: false });
-        }
-    },
+        onClear: (callback) => {
+            afterClear.add(callback);
+            return () => { afterClear.delete(callback); };
+        },
 
-    redo: async () => {
-        const { redoStack, isPerformingAction } = get();
-        if (redoStack.length === 0 || isPerformingAction) return;
+        setPendingSteps: (count) => {
+            if (get().pendingSteps !== count) set({ pendingSteps: count });
+        },
 
-        const action = redoStack[redoStack.length - 1];
+        undo: () => run("undo", 1),
 
-        set({ isPerformingAction: true });
+        redo: () => run("redo", 1),
 
-        try {
-            await action.redo();
+        goTo: async (position) => {
+            const { undoStack, redoStack } = get();
+            const steps = stepsToPosition(undoStack.length, redoStack.length, position);
+            if (steps < 0) await run("undo", -steps);
+            else if (steps > 0) await run("redo", steps);
+        },
 
-            set((state) => ({
-                redoStack: state.redoStack.slice(0, -1),
-                undoStack: [...state.undoStack, action],
-            }));
-        } catch (error) {
-            console.error("[UndoRedo] Failed to redo action:", error);
-        } finally {
-            set({ isPerformingAction: false });
-        }
-    },
+        canUndo: () => {
+            const { undoStack, pendingSteps, isPerformingAction } = get();
+            return (undoStack.length > 0 || pendingSteps > 0) && !isPerformingAction;
+        },
 
-    canUndo: () => {
-        const { undoStack, isPerformingAction } = get();
-        return undoStack.length > 0 && !isPerformingAction;
-    },
+        canRedo: () => {
+            const { redoStack, isPerformingAction } = get();
+            return redoStack.length > 0 && !isPerformingAction;
+        },
 
-    canRedo: () => {
-        const { redoStack, isPerformingAction } = get();
-        return redoStack.length > 0 && !isPerformingAction;
-    },
+        clearHistory: () => {
+            for (const callback of afterClear) callback();
+            set({ undoStack: [], redoStack: [], pendingSteps: 0 });
+        },
 
-    clearHistory: () => {
-        set({ undoStack: [], redoStack: [] });
-    },
+        getUndoDescription: () => {
+            const { undoStack } = get();
+            if (undoStack.length === 0) return null;
+            return undoStack[undoStack.length - 1].description;
+        },
 
-    getUndoDescription: () => {
-        const { undoStack } = get();
-        if (undoStack.length === 0) return null;
-        return undoStack[undoStack.length - 1].description;
-    },
-
-    getRedoDescription: () => {
-        const { redoStack } = get();
-        if (redoStack.length === 0) return null;
-        return redoStack[redoStack.length - 1].description;
-    },
-}));
+        getRedoDescription: () => {
+            const { redoStack } = get();
+            if (redoStack.length === 0) return null;
+            return redoStack[redoStack.length - 1].description;
+        },
+    };
+});

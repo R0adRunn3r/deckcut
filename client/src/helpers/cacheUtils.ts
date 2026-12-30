@@ -2,17 +2,11 @@ import { db } from "../db";
 import type { Table } from "dexie";
 import { debugLog } from "./debug";
 
-// Cache Caps
-const IMAGE_CACHE_CAP_BYTES = 5 * 1024 * 1024 * 1024;    // 5GB
-const METADATA_CACHE_CAP_BYTES = 100 * 1024 * 1024;       // 100MB
-const EFFECT_CACHE_CAP_BYTES = 5 * 1024 * 1024 * 1024;   // 5GB
+const IMAGE_CACHE_CAP_BYTES = 5 * 1024 * 1024 * 1024;    // 5 GB
+const METADATA_CACHE_CAP_BYTES = 100 * 1024 * 1024;       // 100 MB
+const EFFECT_CACHE_CAP_BYTES = 5 * 1024 * 1024 * 1024;   // 5 GB
 
-/**
- * Generic LRU Enforcer for a Dexie Table.
- * @param table The table to clean (must have cachedAt index and size property)
- * @param capBytes The max size in bytes
- * @param primaryKeyPath The primary key property name (e.g. 'url', 'key')
- */
+/** Deletes the least recently used entries over the cap. The table needs a `cachedAt` index. */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function enforceGenericLruLimit(
     table: Table<any, any>,
@@ -22,8 +16,6 @@ async function enforceGenericLruLimit(
     let removedCount = 0;
 
     try {
-        // Step 1: Size Cap (LRU)
-        // Iterate from NEWEST to OLDEST
         let currentSize = 0;
         const keysToDelete: any[] = [];
 
@@ -31,8 +23,7 @@ async function enforceGenericLruLimit(
             const itemSize = item.size || (item.blob ? item.blob.size : 0) || 0;
 
             if (currentSize + itemSize > capBytes) {
-                // If OVER cap, mark for deletion
-                // Exception: if currentSize is 0 (first item), we keep it even if it exceeds cap
+                // The newest entry is kept even when it alone exceeds the cap
                 if (currentSize === 0) {
                     currentSize += itemSize;
                 } else {
@@ -56,30 +47,30 @@ async function enforceGenericLruLimit(
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-/**
- * Enforce Image Cache Limits (5GB Cap, 7 Day TTL)
- */
 export async function enforceImageCacheLimits(): Promise<number> {
     return enforceGenericLruLimit(db.imageCache, IMAGE_CACHE_CAP_BYTES, "url");
 }
 
-/**
- * Enforce Metadata Cache Limits (100MB Cap, 7 Day TTL)
- */
 export async function enforceMetadataCacheLimits(): Promise<number> {
     return enforceGenericLruLimit(db.cardMetadataCache, METADATA_CACHE_CAP_BYTES, "id");
 }
 
 /**
- * Enforce Effect Cache Limits (2GB Cap)
+ * Drops the effects pre-rendered from an image that was prepared again: their keys do not change with it.
+ * Relies on effectCache.ts starting each key with the image id.
  */
+export async function dropPreRenderedEffects(imageId: string): Promise<void> {
+    try {
+        await db.effectCache.where("key").startsWith(`${imageId}:`).delete();
+    } catch {
+        // The cache cannot be reached: the entries stay until they are replaced
+    }
+}
+
 export async function enforceEffectCacheLimits(): Promise<number> {
     return enforceGenericLruLimit(db.effectCache, EFFECT_CACHE_CAP_BYTES, "key");
 }
 
-/**
- * Get cache statistics for debugging/monitoring.
- */
 export async function getImageCacheStats(): Promise<{ count: number; sizeBytes: number; oldestMs: number | null }> {
     try {
         const count = await db.imageCache.count();
@@ -100,16 +91,11 @@ export async function getImageCacheStats(): Promise<{ count: number; sizeBytes: 
     }
 }
 
-/**
- * Emergency cleanup for QuotaExceededError.
- * Aggressively clears oldest 90% of entries from all caches.
- * Returns true if cleanup was performed.
- */
+/** For QuotaExceededError: clears the oldest 90% of the image and effect caches. Returns false on failure. */
 export async function emergencyCleanup(): Promise<boolean> {
     try {
         console.warn('[Cache] Emergency cleanup triggered - clearing 90% of old entries');
 
-        // Clear oldest 90% of image cache
         const imageCount = await db.imageCache.count();
         if (imageCount > 0) {
             const toDelete = Math.ceil(imageCount * 0.9);
@@ -118,7 +104,6 @@ export async function emergencyCleanup(): Promise<boolean> {
             debugLog(`[Cache] Cleared ${oldestImages.length} image cache entries`);
         }
 
-        // Clear oldest 90% of effect cache  
         const effectCount = await db.effectCache.count();
         if (effectCount > 0) {
             const toDelete = Math.ceil(effectCount * 0.9);

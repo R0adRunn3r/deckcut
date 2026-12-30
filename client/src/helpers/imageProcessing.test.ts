@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
-    toProxied,
     fetchWithRetry,
     loadImage,
     getBleedInPixels,
@@ -62,6 +61,10 @@ class MockOffscreenCanvas {
     getContext() {
         return this._context;
     }
+
+    transferToImageBitmap() {
+        return { width: this.width, height: this.height, fromCanvas: true };
+    }
 }
 
 (global as any).OffscreenCanvas = MockOffscreenCanvas; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -115,29 +118,6 @@ describe("imageProcessing", () => {
         });
     });
 
-    describe("toProxied", () => {
-        it("should proxy external URLs", () => {
-            const url = "https://example.com/image.png";
-            const apiBase = "http://localhost:3000";
-            const proxied = toProxied(url, apiBase);
-            expect(proxied).toBe(
-                `${apiBase}/api/cards/images/proxy?url=${encodeURIComponent(url)}`
-            );
-        });
-
-        it("should not proxy local blob URLs", () => {
-            const url = "blob:http://localhost:3000/uuid";
-            const proxied = toProxied(url, "http://localhost:3000");
-            expect(proxied).toBe(url);
-        });
-
-        it("should not proxy already proxied URLs", () => {
-            const url = "http://localhost:3000/api/cards/images/proxy?url=foo";
-            const proxied = toProxied(url, "http://localhost:3000");
-            expect(proxied).toBe(url);
-        });
-    });
-
     describe("getBleedInPixels", () => {
         it("should calculate bleed in pixels for mm", () => {
             // 3mm at 300 DPI
@@ -178,21 +158,19 @@ describe("imageProcessing", () => {
 
         it("should trim bleed correctly", async () => {
             const mockImg = { width: 1000, height: 1000, close: vi.fn() };
-            const mockTrimmed = { width: 856, height: 856 }; // 1000 - 72*2 (300dpi trim is 72)
 
             global.fetch = vi.fn().mockResolvedValue({
                 ok: true,
                 blob: () => Promise.resolve(new Blob([""])),
             });
-            global.createImageBitmap = vi
-                .fn()
-                .mockResolvedValueOnce(mockImg)
-                .mockResolvedValueOnce(mockTrimmed);
+            global.createImageBitmap = vi.fn().mockResolvedValueOnce(mockImg);
 
             const result = await trimExistingBleedIfAny("test.png");
 
-            expect(global.createImageBitmap).toHaveBeenCalledTimes(2);
-            expect(result).toEqual(mockTrimmed);
+            // Decoded once; the trim is drawn into a canvas (never a cropped ImageBitmap,
+            // which Firefox uploads to WebGL as the whole image): 1000 - 72*2 (300 dpi trim is 72)
+            expect(global.createImageBitmap).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({ width: 856, height: 856, fromCanvas: true });
             expect(mockImg.close).toHaveBeenCalled();
         });
     });
@@ -346,6 +324,21 @@ describe("imageProcessing", () => {
 
             await vi.runAllTimersAsync();
             await validation;
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([408, 429, 503])("fetchWithRetry should retry on %d", async (status) => {
+            global.fetch = vi
+                .fn()
+                .mockResolvedValueOnce({ ok: false, status, statusText: "" })
+                .mockResolvedValueOnce({ ok: true });
+
+            const promise = fetchWithRetry("http://example.com/busy", 3, 10);
+
+            await vi.runAllTimersAsync();
+
+            expect((await promise).ok).toBe(true);
+            expect(global.fetch).toHaveBeenCalledTimes(2);
         });
 
         it("fetchWithRetry should retry on network error", async () => {

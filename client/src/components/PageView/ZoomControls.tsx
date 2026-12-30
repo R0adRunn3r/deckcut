@@ -5,21 +5,13 @@ import { useRef } from "react";
 
 type ZoomControlsProps = {
     compact?: boolean;
-    // Optional controlled zoom - if not provided, uses global settings store
+    /** With onZoomChange, makes the control controlled; by default it drives the settings store. */
     zoom?: number;
     onZoomChange?: (zoom: number) => void;
-    // Optional range configuration
     minZoom?: number;
     maxZoom?: number;
 };
 
-/**
- * Reusable zoom controls component.
- * 
- * Can be used in two modes:
- * 1. **Uncontrolled (default)**: Uses global settings store for zoom
- * 2. **Controlled**: Pass `zoom` and `onZoomChange` props for local state
- */
 export function ZoomControls({
     compact = false,
     zoom: controlledZoom,
@@ -27,7 +19,6 @@ export function ZoomControls({
     minZoom = 0.1,
     maxZoom = 5.0,
 }: ZoomControlsProps) {
-    // Use controlled props if provided, otherwise fall back to global store
     const globalZoom = useSettingsStore((state) => state.zoom);
     const globalSetZoom = useSettingsStore((state) => state.setZoom);
 
@@ -40,9 +31,8 @@ export function ZoomControls({
     const lastTapRef = useRef(0);
     const isDoubleTapRef = useRef(false);
 
-    // Convert between slider value (0-100) and zoom value
     const toSliderValue = (z: number) => {
-        // Map zoom to slider: minZoom-1 maps to 0-50, 1-maxZoom maps to 50-100
+        // minZoom..1 fills the first half of the slider (0-50), 1..maxZoom the second
         if (z <= 1.0) return ((z - minZoom) / (1.0 - minZoom)) * 50;
         return 50 + ((z - 1.0) / (maxZoom - 1.0)) * 50;
     };
@@ -62,14 +52,12 @@ export function ZoomControls({
         const x = clientX - rect.left;
         const val = Math.max(0, Math.min(100, (x / rect.width) * 100));
 
-        // Define snap points
         const snapZooms: number[] = [];
         for (let z = minZoom; z < 1.0; z += 0.1) snapZooms.push(z);
         for (let z = 1.0; z <= maxZoom; z += 0.5) snapZooms.push(z);
 
         let newZoom = toZoomValue(val);
 
-        // Check for snapping
         for (const snapZoom of snapZooms) {
             const snapSliderVal = toSliderValue(snapZoom);
             if (Math.abs(val - snapSliderVal) < 3) {
@@ -83,7 +71,7 @@ export function ZoomControls({
 
     const handlePointerDown = (e: React.PointerEvent) => {
         e.stopPropagation();
-        if (e.button !== 0) return; // Only left click
+        if (e.button !== 0) return;
 
         isDraggingRef.current = true;
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -107,7 +95,6 @@ export function ZoomControls({
         const lastTap = lastTapRef.current;
 
         if (now - lastTap < 300) {
-            // Double tap detected
             isDoubleTapRef.current = true;
             handleResetZoom();
             lastTapRef.current = 0;
@@ -120,20 +107,16 @@ export function ZoomControls({
         }
     };
 
-    // Calculate thumb position as percentage
     const thumbPosition = toSliderValue(zoom);
 
-    // Label Visual Pill Style
-    // With custom pointer tracking, 0-100% maps perfectly to the container width
     const labelStyle: React.CSSProperties = {
         left: `${thumbPosition}%`
     };
 
-    // The Label becomes the visual thumb: Blue Pill
-    // Vertically centered (top-1/2 -translate-y-1/2) over the track.
+    // The zoom label is the visible thumb of the slider
     const labelClasses = "absolute pointer-events-none top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 flex items-center justify-center bg-blue-600 text-white border border-blue-700 rounded-full shadow-sm text-base font-bold px-3 py-1";
 
-    // Standard slider classes but with pointer-events-none as we handle interaction on the container
+    // The input is transparent and takes no pointer events: the container handles them, the input serves keyboard and screen readers
     const sliderClasses = "zoom-slider w-full h-full bg-transparent appearance-none pointer-events-none relative z-10 touch-none [&::-webkit-slider-thumb]:opacity-0 [&::-moz-range-thumb]:opacity-0 [&::-webkit-slider-thumb]:w-20 [&::-webkit-slider-thumb]:h-12 [&::-moz-range-thumb]:w-20 [&::-moz-range-thumb]:h-12";
 
     if (compact) {
@@ -162,10 +145,8 @@ export function ZoomControls({
                         handleTouchStart();
                     }}
                 >
-                    {/* The Visual Track */}
                     <div className="absolute w-full h-1.5 bg-gray-300 dark:bg-gray-600 rounded-lg pointer-events-none" />
 
-                    {/* The Visual Thumb (Label) */}
                     <div
                         className={labelClasses}
                         style={labelStyle}
@@ -173,7 +154,6 @@ export function ZoomControls({
                         {zoom.toFixed(1)}x
                     </div>
 
-                    {/* Hidden input for A11y & synchronization */}
                     <input
                         type="range"
                         min="0"
@@ -222,13 +202,11 @@ export function ZoomControls({
                     handleTouchStart();
                 }}
             >
-                {/* Visual Track */}
                 <div className="absolute w-full h-2 bg-gray-300 dark:bg-gray-600 rounded-lg pointer-events-none" />
 
-                {/* Center Tick Mark (1x) */}
+                {/* The 1x mark */}
                 <div className="absolute left-1/2 -translate-x-1/2 w-1 h-10 bg-gray-400 dark:bg-gray-500 rounded pointer-events-none z-0" />
 
-                {/* The Visual Thumb (Label) */}
                 <div
                     className={labelClasses}
                     style={labelStyle}

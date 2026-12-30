@@ -1,13 +1,16 @@
 import { useSettingsStore } from "@/store/settings";
-import { Label, Checkbox, Button } from "flowbite-react";
+import { Label } from "flowbite-react";
 import { NumberInput } from "@/components/common";
 import { useNormalizedInput, usePositionInput } from "@/hooks/useInputHooks";
 import { AutoTooltip } from "@/components/common";
-import { useMemo, useState } from "react";
-import { PerCardOffsetModal } from "@/components/PerCardOffsetModal";
-import { WrenchIcon } from "lucide-react";
+import { useMemo } from "react";
 import { CONSTANTS } from "@/constants/commonConstants";
+import { fineStrings } from "@/components/TwoSided/panel/strings";
+import { linkButton } from "@/components/TwoSided/common/styles";
+import { revealTwoSidedPanel } from "@/components/TwoSided/panel/reveal";
+import { PictureFitChoice } from "@/components/CardSize/PictureFitChoice";
 
+/** Picture fit, card spacing and position. The offsets of the backs are in the Two-Sided Printing section. */
 export function CardSection() {
     const columns = useSettingsStore((state) => state.columns);
     const rows = useSettingsStore((state) => state.rows);
@@ -19,24 +22,18 @@ export function CardSection() {
     const cardSpacingMm = useSettingsStore((state) => state.cardSpacingMm);
     const cardPositionX = useSettingsStore((state) => state.cardPositionX);
     const cardPositionY = useSettingsStore((state) => state.cardPositionY);
-    const useCustomBackOffset = useSettingsStore((state) => state.useCustomBackOffset);
-    const cardBackPositionX = useSettingsStore((state) => state.cardBackPositionX);
-    const cardBackPositionY = useSettingsStore((state) => state.cardBackPositionY);
+    const cardWidthMm = useSettingsStore((state) => state.cardWidthMm);
+    const cardHeightMm = useSettingsStore((state) => state.cardHeightMm);
 
     const setCardSpacingMm = useSettingsStore((state) => state.setCardSpacingMm);
     const setCardPositionX = useSettingsStore((state) => state.setCardPositionX);
     const setCardPositionY = useSettingsStore((state) => state.setCardPositionY);
-    const setUseCustomBackOffset = useSettingsStore((state) => state.setUseCustomBackOffset);
-    const setCardBackPositionX = useSettingsStore((state) => state.setCardBackPositionX);
-    const setCardBackPositionY = useSettingsStore((state) => state.setCardBackPositionY);
-
-    const [showPerCardModal, setShowPerCardModal] = useState(false);
 
     const pageWmm = pageUnit === "mm" ? pageWidth : pageWidth * CONSTANTS.MM_PER_IN;
     const pageHmm = pageUnit === "mm" ? pageHeight : pageHeight * CONSTANTS.MM_PER_IN;
 
-    const cardWmm = CONSTANTS.CARD_WIDTH_MM + (bleedEdge ? 2 * bleedEdgeWidth : 0);
-    const cardHmm = CONSTANTS.CARD_HEIGHT_MM + (bleedEdge ? 2 * bleedEdgeWidth : 0);
+    const cardWmm = cardWidthMm + (bleedEdge ? 2 * bleedEdgeWidth : 0);
+    const cardHmm = cardHeightMm + (bleedEdge ? 2 * bleedEdgeWidth : 0);
 
     const maxSpacingMm = useMemo(() => {
         const xDen = Math.max(1, columns - 1);
@@ -59,30 +56,12 @@ export function CardSection() {
 
     const cardPositionXInput = usePositionInput(cardPositionX, setCardPositionX);
     const cardPositionYInput = usePositionInput(cardPositionY, setCardPositionY);
-    const cardBackPositionXInput = usePositionInput(cardBackPositionX, setCardBackPositionX);
-    const cardBackPositionYInput = usePositionInput(cardBackPositionY, setCardBackPositionY);
 
     return (
         <div className="space-y-4">
-            <div className="flex flex-col space-y-2">
-                <Label className="font-bold">Advanced Positioning</Label>
-                <div className="flex items-center gap-2 pt-2">
-                    <Button
-                        color="green"
-                        onClick={() => setShowPerCardModal(true)}
-                        className="flex-1 gap-2"
-                    >
-                        <WrenchIcon className="h-5 w-5" />
-                        Card Back Alignement Tool
-                    </Button>
-                    <AutoTooltip content="Adjust position and rotation for each card back individually. Use this to fine-tune alignment for each position in the grid." />
-                </div>
-            </div>
-
+            <PictureFitChoice />
             <div>
-
                 <div className="flex flex-col space-y-2">
-                    <Label className="font-bold">Basic Positioning</Label>
                     <div className="flex items-center justify-between relative">
                         <Label>Card Spacing (mm)</Label>
                         {cardSpacingInput.warning && (
@@ -150,60 +129,11 @@ export function CardSection() {
                 </div>
             </div>
 
-            <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                    <Checkbox
-                        id="useCustomBackOffset"
-                        checked={useCustomBackOffset}
-                        onChange={(e) => setUseCustomBackOffset(e.target.checked)}
-                    />
-                    <Label htmlFor="useCustomBackOffset" className="cursor-pointer select-none">
-                        Separate Back Offset
-                    </Label>
-                    <AutoTooltip content="Use different offsets for back cards (useful for printer alignment in duplex printing). Applies to Backs-only exports and Duplex mode back pages." />
-                </div>
-
-                {useCustomBackOffset && (
-                    <>
-                        <div className="grid grid-cols-2 gap-3 border-gray-200 dark:border-gray-700">
-                            <div>
-                                <div className="flex items-center justify-between">
-                                    <Label>Back Horizontal</Label>
-                                </div>
-                                <NumberInput
-                                    ref={cardBackPositionXInput.inputRef}
-                                    className="w-full"
-                                    step={0.1}
-                                    defaultValue={cardBackPositionXInput.defaultValue}
-                                    onChange={cardBackPositionXInput.handleChange}
-                                    onBlur={cardBackPositionXInput.handleBlur}
-                                    placeholder="-0.0"
-                                />
-                            </div>
-                            <div>
-                                <div className="flex items-center justify-between">
-                                    <Label>Back Vertical</Label>
-                                </div>
-                                <NumberInput
-                                    ref={cardBackPositionYInput.inputRef}
-                                    className="w-full"
-                                    step={0.1}
-                                    defaultValue={cardBackPositionYInput.defaultValue}
-                                    onChange={cardBackPositionYInput.handleChange}
-                                    onBlur={cardBackPositionYInput.handleBlur}
-                                    placeholder="-0.0"
-                                />
-                            </div>
-                        </div>
-
-                    </>
-                )}
-            </div>
-
-            <PerCardOffsetModal
-                isOpen={showPerCardModal}
-                onClose={() => setShowPerCardModal(false)}
-            />
+            <p className="text-xs text-gray-600 dark:text-gray-300">
+                {fineStrings.movedBefore}
+                <button type="button" className={`${linkButton} font-normal`} onClick={() => revealTwoSidedPanel("two-sided-switch")}>{fineStrings.movedLink}</button>
+                {fineStrings.movedAfter}
+            </p>
         </div>
     );
 }

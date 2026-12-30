@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Card Spacing and Position Offset', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
-        await page.goto('/');
+        await openApp(page);
 
         // Expand the Card settings panel if it's collapsed
         const cardPanel = page.locator('#settings-panel-card');
@@ -36,19 +37,31 @@ test.describe('Card Spacing and Position Offset', () => {
     });
 
     test('should toggle separate back offset', async ({ page }) => {
-        // Find and click the "Separate Back Offset" checkbox
-        const checkbox = page.locator('#useCustomBackOffset');
-        await expect(checkbox).toBeVisible({ timeout: 5000 });
-        await checkbox.click();
+        // The backs' own offset now lives in the Two-Sided Printing panel, under "Fine-tune by hand"
+        const twoSided = page.locator('#settings-panel-twoSided');
+        const twoSidedSwitch = twoSided.getByRole('switch', { name: 'Print backs on the other side' });
+        if (!await twoSidedSwitch.isVisible()) {
+            await twoSided.getByRole('button', { name: 'Two-Sided Printing' }).click();
+        }
+        await twoSidedSwitch.click();
+        await twoSided.getByRole('button', { name: 'Print without setting up' }).click();
+        const fineTune = twoSided.getByRole('button', { name: 'Fine-tune by hand' });
+        await fineTune.click();
+        await expect(fineTune).toHaveAttribute('aria-expanded', 'true');
+
+        // Find and turn on the "Own position for the backs" switch
+        const ownPosition = twoSided.getByRole('switch', { name: 'Own position for the backs' });
+        await expect(ownPosition).toBeVisible({ timeout: 5000 });
+        await ownPosition.click();
 
         // Verify back offset fields appear
-        const backHorizontalLabel = page.getByText('Back Horizontal');
-        const backVerticalLabel = page.getByText('Back Vertical');
-        await expect(backHorizontalLabel).toBeVisible({ timeout: 5000 });
-        await expect(backVerticalLabel).toBeVisible({ timeout: 5000 });
+        const backHorizontal = twoSided.getByRole('spinbutton', { name: 'Across (mm)' });
+        const backVertical = twoSided.getByRole('spinbutton', { name: 'Down (mm)' });
+        await expect(backHorizontal).toBeVisible({ timeout: 5000 });
+        await expect(backVertical).toBeVisible({ timeout: 5000 });
 
         // Toggle off
-        await checkbox.click();
-        await expect(backHorizontalLabel).toBeHidden({ timeout: 5000 });
+        await ownPosition.click();
+        await expect(backHorizontal).toBeHidden({ timeout: 5000 });
     });
 });

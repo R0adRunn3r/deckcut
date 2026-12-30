@@ -1,6 +1,3 @@
-/**
- * Store for keyboard shortcuts modal visibility
- */
 import { create } from 'zustand';
 
 export interface KeyboardShortcutsState {

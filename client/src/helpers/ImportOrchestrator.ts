@@ -1,52 +1,52 @@
 import { type ImportIntent, parseLineToIntent } from "./importParsers";
-import type { TcgId } from "@/config/tcgConfig";
-import { streamCards, type CardInfo } from "./streamCards";
-import { undoableAddCards } from "./undoableActions";
+import type { GameId } from "@/games/types";
+import { streamCards, type CardInfo, type StreamCardsOptions } from "./streamCards";
+import { newImportStep, undoableAddCards, type ImportStep } from "./undoableActions";
 import { addRemoteImage, createLinkedBackCardsBulk } from "./dbUtils";
+import { asksForBack, resolveLinkedBack } from "./linkedBack";
 import { ImageSource } from '@/types';
 import { useSettingsStore, useProjectStore, useUserPreferencesStore } from "@/store";
 import { getTcgPrefs } from "@/store/userPreferences";
+import { useToastStore } from "@/store/toast";
 import { getMpcAutofillImageUrl } from "./mpcAutofillApi";
 import { findBestMpcMatches } from "./mpcImportIntegration";
-import { convertScryfallToCardOptions } from "./cardConverter";
-import { fetchCardBySetAndNumber, fetchCardWithPrints, fetchCardsMetadataBatch } from "./scryfallApi";
-import type { CardOption, TokenPart } from "../../../shared/types";
-import { fetchTokenParts } from "./tokenApi";
+import type { ResolvedCardData } from "./cardConverter";
+import { BOTH_SIDES, NO_RECORDER, type ImportRecorder, type OpenSides } from "./importRecorder";
+import { isAbortError } from "@/games/shared/pacedClient";
+import type { CardOption, ScryfallCard } from "../../../shared/types";
 import { db } from "../db";
+import { isAutoUploadId } from "./imageSpecs";
 import { IMPORT_CONFIG } from "./importConfig";
+import { gameOfCard, projectGameOf } from "@/games/legacy";
+import { gameModule } from "@/games/registry";
+import { gameOfSource, ownerOfPicture, sourceInfo } from "@/games/descriptions";
+import { artTabInUse } from "@/games/pictureSource";
 
-/**
- * Snapshot of settings used for an import operation.
- * Captured once at import start for consistency across all cards.
- */
+/** Settings captured once when an import starts, so that every card gets the same ones. */
 export interface ImportSettings {
+    /** Where entries without a source are looked up: the game's catalogue ("scryfall") or its second source ("mpc") */
     preferredArtSource: typeof ImageSource.Scryfall | typeof ImageSource.MPC | typeof ImageSource.UploadLibrary;
     globalLanguage: string;
     autoImportTokens: boolean;
     projectId: string;
     favoriteScryfallSets?: string[];
-    activeTcg?: TcgId;
+    activeTcg?: GameId;
 }
 
-export interface OrchestratorOptions {
+export interface OrchestratorOptions extends Pick<StreamCardsOptions, "onCorrected" | "onPrintingNotFound" | "onNotFound" | "onToChoose" | "onUnreached"> {
     onProgress?: (processed: number, total: number) => void;
     onComplete?: () => void;
     signal?: AbortSignal;
-    /** Settings snapshot - if not provided, captured from store at process start */
+    /** Defaults to the stores' values when the import starts */
     settings?: ImportSettings;
+    recorder?: ImportRecorder;
 }
 
 export class ImportOrchestrator {
-    /**
-     * Managed AbortControllers for stream operations when no external signal is provided.
-     * Uses a Set to track all concurrent stream operations (e.g., MPC + Scryfall in parallel).
-     * Allows cancellation via cancelActiveStreams().
-     */
+    /** Controllers of the running streams that were started without an external signal */
     private static streamControllers: Set<AbortController> = new Set();
 
-    /**
-     * Cancel all active stream operations that were started without an external signal.
-     */
+    /** Cancels only the streams that were started without an external signal. */
     static cancelActiveStreams(): void {
         for (const controller of this.streamControllers) {
             controller.abort();
@@ -65,39 +65,37 @@ export class ImportOrchestrator {
         };
     }
 
+    /** The card's second face as a back: the community's picture with `tryMpc`, else the catalogue's. */
     private static async resolveDfcBack(
         scryfallCard: { card_faces?: Array<{ name: string; imageUrl?: string }>; set?: string; number?: string },
-        quantity: number,
         options?: { tryMpc?: boolean; cardName?: string },
-    ): Promise<{ imageId: string; name: string } | undefined> {
+    ): Promise<{ imageId: string; name: string; source: ImageSource; hasBuiltInBleed: boolean } | undefined> {
         if (!scryfallCard.card_faces || scryfallCard.card_faces.length < 2) return undefined;
         const backFace = scryfallCard.card_faces[1];
-        let backImageId: string | undefined;
+        let address: string | undefined;
         if (options?.tryMpc) {
             try {
                 const backInfo = { name: backFace.name, set: scryfallCard.set, number: scryfallCard.number, isToken: false };
-                const mpcMatches = await findBestMpcMatches([backInfo]);
-                if (mpcMatches.length > 0 && mpcMatches[0].imageUrl) {
-                    backImageId = await addRemoteImage([mpcMatches[0].imageUrl], quantity, 'mpc');
-                    if (backImageId) {
-                        console.debug(`[ImportOrchestrator] Found MPC back face for ${options.cardName}: ${backFace.name}`);
-                    }
-                }
+                address = (await findBestMpcMatches([backInfo]))[0]?.imageUrl;
+                if (address) console.debug(`[ImportOrchestrator] Found MPC back face for ${options.cardName}: ${backFace.name}`);
             } catch (e) {
                 console.warn(`[ImportOrchestrator] Failed MPC back face lookup for ${options.cardName}`, e);
             }
         }
-        if (!backImageId && backFace.imageUrl) {
-            backImageId = await addRemoteImage([backFace.imageUrl], quantity, ImageSource.Scryfall);
-        }
-        return backImageId ? { imageId: backImageId, name: backFace.name } : undefined;
+        address ??= backFace.imageUrl;
+        if (!address) return undefined;
+        const owner = sourceInfo(ownerOfPicture(address)?.source)?.source;
+        const source = owner?.id ?? ImageSource.MPC;
+        // The reference is added when the back is linked
+        const imageId = await addRemoteImage([address], 0, source);
+        return imageId ? { imageId, name: backFace.name, source, hasBuiltInBleed: owner?.bleed === 'built-in' } : undefined;
     }
 
     /**
-     * Main entry point. Takes a raw list of intents, buckets them by strategy,
-     * and executes them (potentially in parallel or sequence).
+     * @returns `finished`: community pictures and uploads are already on the page when this
+     * returns; it resolves once they also have their card data and backs.
      */
-    static async process(intents: ImportIntent[], options: OrchestratorOptions = {}) {
+    static async process(intents: ImportIntent[], options: OrchestratorOptions = {}): Promise<{ finished: Promise<void> }> {
         const { onProgress, onComplete } = options;
         const total = intents.length;
         let processed = 0;
@@ -107,118 +105,157 @@ export class ImportOrchestrator {
             onProgress?.(Math.min(processed, total), total);
         };
 
-        // Snapshot settings once at start for consistency across entire import
+        const projectGame = projectGameOf(useSettingsStore.getState());
         const settings: ImportSettings = options.settings ?? {
-            preferredArtSource: useSettingsStore.getState().preferredArtSource,
+            preferredArtSource: artTabInUse(projectGame),
             globalLanguage: useSettingsStore.getState().globalLanguage ?? 'en',
             autoImportTokens: useSettingsStore.getState().autoImportTokens,
             projectId: useProjectStore.getState().currentProjectId!,
             favoriteScryfallSets: getTcgPrefs(
                 useUserPreferencesStore.getState().preferences,
-                useSettingsStore.getState().activeTcg ?? 'mtg'
+                projectGame
             ).favoriteSets,
-            activeTcg: useSettingsStore.getState().activeTcg ?? 'mtg',
+            activeTcg: projectGame,
         };
 
         if (!settings.projectId) throw new Error("No active project");
 
-        // 1. Bucket Intents
         const directIntents: ImportIntent[] = [];
         const mpcSearchIntents: ImportIntent[] = [];
         const scryfallSearchIntents: ImportIntent[] = [];
 
         for (const intent of intents) {
-            // Priority 1: Direct / Explicit Identity
-            if (intent.preloadedData || intent.mpcId || intent.localImageId) {
+            if (intent.mpcId || intent.localImageId) {
                 directIntents.push(intent);
                 continue;
             }
 
-            // Priority 2: Text Search (MPC Preference) - use snapshotted settings
             const preference = intent.sourcePreference ?? settings.preferredArtSource;
             if (preference === 'mpc') {
                 mpcSearchIntents.push(intent);
                 continue;
             }
 
-            // Fallback: Text Search (Scryfall)
             scryfallSearchIntents.push(intent);
         }
 
-        // Execute strategies in parallel (they don't depend on each other)
         const tasks: Promise<void>[] = [];
+        // The whole import is a single undo step
+        const step = newImportStep();
+        let finished: Promise<void> = Promise.resolve();
 
         if (directIntents.length > 0) {
-            tasks.push(this.executeDirect(directIntents, settings.projectId).then(() => reportProgress(directIntents.length)));
+            tasks.push(this.executeDirect(directIntents, settings.projectId, settings.activeTcg ?? projectGame, step, options.recorder).then((direct) => {
+                finished = direct.finished;
+                reportProgress(directIntents.length);
+            }));
         }
         if (mpcSearchIntents.length > 0) {
-            tasks.push(this.executeStream(mpcSearchIntents, 'mpc', options, reportProgress, settings));
+            tasks.push(this.executeStream(mpcSearchIntents, 'mpc', options, reportProgress, settings, step));
         }
         if (scryfallSearchIntents.length > 0) {
-            tasks.push(this.executeStream(scryfallSearchIntents, 'scryfall', options, reportProgress, settings));
+            // A shared project can hold cards of several games
+            const byGame = new Map<string, ImportIntent[]>();
+            for (const intent of scryfallSearchIntents) {
+                const game = intent.game ?? settings.activeTcg ?? projectGame;
+                byGame.set(game, [...(byGame.get(game) ?? []), intent]);
+            }
+            for (const [game, group] of byGame) {
+                const groupSettings = game === (settings.activeTcg ?? projectGame)
+                    ? settings
+                    : { ...settings, activeTcg: game, favoriteScryfallSets: getTcgPrefs(useUserPreferencesStore.getState().preferences, game).favoriteSets };
+                tasks.push(this.executeStream(group, 'scryfall', options, reportProgress, groupSettings, step));
+            }
         }
 
-        await Promise.all(tasks);
+        // While one of these games' card lists is downloading, a toast says that the cards wait for it
+        const noLongerAsking = useToastStore.getState().askFor(intents.map((intent) => intent.game ?? settings.activeTcg ?? projectGame));
+        await Promise.all(tasks).finally(noLongerAsking);
 
         onProgress?.(total, total);
         onComplete?.();
+        return { finished };
     }
 
     /**
-     * Handles intents that have known data (Preloaded or MPC ID).
-     * Shows placeholder cards immediately, then updates with images in background.
+     * Intents whose picture is known (a community picture's id, an upload): placeholder
+     * cards are added at once, and get their pictures in the background.
      */
-    private static async executeDirect(intents: ImportIntent[], projectId: string) {
-        if (intents.length === 0) return;
+    private static async executeDirect(intents: ImportIntent[], projectId: string, projectGame: string = projectGameOf(useSettingsStore.getState()), step?: ImportStep, recorder: ImportRecorder = NO_RECORDER): Promise<{ finished: Promise<void> }> {
+        if (intents.length === 0) return { finished: Promise.resolve() };
+        // Uploads are looked up by name only in the project's game, and only if its catalogue has card data
+        const uploadsCatalogue = gameModule(projectGame).catalogue;
+        const lookUpUploads = !!uploadsCatalogue?.cardData;
+        // A community picture belongs to the game that has its source, whatever the project's game
+        const communityCatalogue = gameModule(gameOfSource(ImageSource.MPC, projectGame)).catalogue;
 
-        // Step 1: Add placeholder cards IMMEDIATELY (shows loading spinners in UI)
         const placeholderCards = intents.flatMap(intent => {
             const quantity = intent.quantity ?? 1;
-            // Clean name for display (strip MPC annotations)
+            // Strips MPC annotations
             const cleanedName = parseLineToIntent(intent.name).name;
 
             return Array.from({ length: quantity }, () => ({
-                name: intent.preloadedData?.name ?? cleanedName,
-                set: intent.preloadedData?.set ?? intent.set,
-                number: intent.preloadedData?.number ?? intent.number,
-                lang: intent.preloadedData?.lang ?? 'en',
+                name: cleanedName,
+                set: intent.set,
+                number: intent.number,
+                lang: 'en',
                 isUserUpload: !!intent.localImageId,
-                imageId: intent.localImageId ?? undefined, // Use local ID if available, else undefined
+                imageId: intent.localImageId ?? undefined,
                 isToken: intent.isToken,
                 category: intent.category,
                 projectId,
-                order: intent.order, // Use explicit order if provided
-                source: intent.localImageId ? ImageSource.UploadLibrary : (intent.mpcId ? ImageSource.MPC : (intent.preloadedData ? ImageSource.Scryfall : undefined)),
+                order: intent.order,
+                source: intent.localImageId ? ImageSource.UploadLibrary : ImageSource.MPC,
             }));
         });
 
-        const addedCards = await undoableAddCards(placeholderCards);
+        const entries = intents.flatMap(intent => Array.from({ length: intent.quantity ?? 1 }, () => intent.entry));
+        const addedUuids = await recorder.write(async () => {
+            const uuids: string[] = [];
+            for (const [i, { uuid }] of (await undoableAddCards(placeholderCards, { step })).entries()) {
+                const entry = entries[i];
+                uuids.push(entry === undefined ? uuid : await recorder.waiting(entry, uuid));
+            }
+            return uuids;
+        });
 
-        // Step 2: Resolve images and update cards in background (non-blocking)
         const updateCardsWithImages = async () => {
-            const { db } = await import('../db');
-
-            // Step 2a: Batch fetch metadata for all MPC cards that need enrichment
-            // Gather unique card names for MPC and Local Image intents to fetch all metadata in one request
-            const mpcIntentNames = intents
-                .filter(intent => (intent.mpcId || intent.localImageId) && !intent.preloadedData)
+            const namesOf = (wanted: (intent: ImportIntent) => boolean) => [...new Set(intents
+                .filter(wanted)
                 .map(intent => parseLineToIntent(intent.name).name)
-                .filter(name => name); // Filter out empty names
+                .filter(name => name))];
+            const ofCommunity = (intent: ImportIntent) => !!intent.mpcId;
+            const ofUploads = (intent: ImportIntent) => !!intent.localImageId && lookUpUploads;
 
-            const uniqueMpcNames = [...new Set(mpcIntentNames)];
+            // One request when both kinds of picture use the same catalogue
+            const metadataCache = new Map<string, ScryfallCard>();
+            const ask = async (catalogue: typeof uploadsCatalogue, names: string[]) => {
+                if (!catalogue?.cardData || names.length === 0) return;
+                for (const [name, card] of await catalogue.cardData(names)) metadataCache.set(name, card);
+            };
+            if (uploadsCatalogue === communityCatalogue) {
+                await ask(communityCatalogue, namesOf(intent => ofCommunity(intent) || ofUploads(intent)));
+            } else {
+                await ask(communityCatalogue, namesOf(ofCommunity));
+                await ask(uploadsCatalogue, namesOf(ofUploads));
+            }
 
-            // Fetch all metadata in one batch request
-            const metadataCache = uniqueMpcNames.length > 0
-                ? await fetchCardsMetadataBatch(uniqueMpcNames)
-                : new Map();
-
-            // Step 2b: Process each intent using the cached metadata
             let cardIndex = 0;
 
             for (const intent of intents) {
                 const quantity = intent.quantity ?? 1;
-                const cardUuids = addedCards.slice(cardIndex, cardIndex + quantity).map(c => c.uuid);
+                const cardUuids = addedUuids.slice(cardIndex, cardIndex + quantity);
                 cardIndex += quantity;
+                /** The cards that still take the answer, each with the sides that may be written */
+                const openCards = async (): Promise<{ uuid: string; open: OpenSides }[]> => {
+                    if (intent.entry === undefined) return cardUuids.map(uuid => ({ uuid, open: BOTH_SIDES }));
+                    const cards = [];
+                    for (const uuid of cardUuids) {
+                        const open = await recorder.open(intent.entry, uuid);
+                        if (open) cards.push({ uuid, open });
+                    }
+                    return cards;
+                };
 
                 try {
                     let imageId: string | undefined;
@@ -232,156 +269,154 @@ export class ImportOrchestrator {
                         mana_cost?: string;
                         token_parts?: CardOption['token_parts'];
                     } | undefined;
-                    let dfcBackInfo: { imageId: string; name: string } | undefined;
+                    let dfcBackInfo: Awaited<ReturnType<typeof ImportOrchestrator.resolveDfcBack>>;
 
-                    // Case 1: Local Image (Custom Upload)
                     if (intent.localImageId) {
                         imageId = intent.localImageId;
-                        needsEnrichment = true;
-                        hasBuiltInBleed = intent.preloadedData?.hasBuiltInBleed;
+                        needsEnrichment = lookUpUploads;
+                        hasBuiltInBleed = intent.hasBuiltInBleed;
 
-                        // Try to enrich DFC metadata for local images (e.g. from Advanced Search)
                         const cleanedName = parseLineToIntent(intent.name).name;
-                        if (cleanedName) {
+                        if (cleanedName && lookUpUploads) {
                             const scryfallCard = metadataCache.get(cleanedName.toLowerCase());
                             if (scryfallCard) {
                                 scryfallMetadata = ImportOrchestrator.extractScryfallMetadata(scryfallCard);
                                 dfcBackInfo = await ImportOrchestrator.resolveDfcBack(
-                                    scryfallCard, quantity, { tryMpc: true, cardName: intent.name },
+                                    scryfallCard, { tryMpc: true, cardName: intent.name },
                                 );
                             }
                         }
                     }
-                    // Case 2: Explicit MPC ID (XML or Manual)
                     else if (intent.mpcId) {
                         const url = getMpcAutofillImageUrl(intent.mpcId);
                         imageId = await addRemoteImage([url], quantity, 'mpc');
                         hasBuiltInBleed = true;
 
-                        // DFC & Metadata Enrichment - use cached batch result
                         const cleanedName = parseLineToIntent(intent.name).name;
                         if (cleanedName) {
-                            // Look up in batch cache first (fast path)
                             const scryfallCard = metadataCache.get(cleanedName.toLowerCase());
                             if (scryfallCard) {
                                 scryfallMetadata = ImportOrchestrator.extractScryfallMetadata(scryfallCard);
-                                dfcBackInfo = await ImportOrchestrator.resolveDfcBack(scryfallCard, quantity);
+                                dfcBackInfo = await ImportOrchestrator.resolveDfcBack(scryfallCard);
                             }
                         }
                     }
-                    // Case 3: Preloaded Data with images (Scryfall)
-                    else if (intent.preloadedData?.imageUrls && intent.preloadedData.imageUrls.length > 0) {
-                        const data = intent.preloadedData;
-                        imageId = await addRemoteImage(data.imageUrls!, quantity, ImageSource.Scryfall, data.prints);
-                    }
 
-                    // Update cards with resolved image data
-                    if (imageId || scryfallMetadata) {
-                        await db.transaction('rw', db.cards, async () => {
-                            for (const uuid of cardUuids) {
-                                await db.cards.update(uuid, {
-                                    imageId,
-                                    hasBuiltInBleed,
-                                    needsEnrichment,
-                                    ...(scryfallMetadata && {
-                                        colors: scryfallMetadata.colors,
-                                        cmc: scryfallMetadata.cmc,
-                                        type_line: scryfallMetadata.type_line,
-                                        rarity: scryfallMetadata.rarity,
-                                        mana_cost: scryfallMetadata.mana_cost,
-                                        token_parts: scryfallMetadata.token_parts,
-                                        needs_token: (scryfallMetadata.token_parts?.length ?? 0) > 0,
-                                    }),
-                                    // For MPC cards, start with darken-off defaults but merge with intent overrides
-                                    overrides: intent.mpcId
-                                        ? { ...intent.cardOverrides }
-                                        : (intent.cardOverrides ?? undefined),
-                                    source: intent.localImageId ? ImageSource.UploadLibrary : (intent.mpcId ? ImageSource.MPC : ImageSource.Scryfall),
-                                });
-                            }
-                        });
-                    }
+                    // Resolved before anything is written, so that the card gets both sides at once
+                    const back = asksForBack(intent) ? await resolveLinkedBack(intent, intent.game ?? projectGame) : undefined;
 
-                    // Handle back cards
-                    const explicitBackId = intent.linkedBackImageId;
-                    if (explicitBackId) {
-                        let backImageId = explicitBackId;
-                        const backName = intent.linkedBackName || 'Back';
-
-                        if (!backImageId.startsWith('cardback_')) {
-                            const backUrl = getMpcAutofillImageUrl(backImageId);
-                            backImageId = (await addRemoteImage([backUrl], quantity, 'mpc'))!;
+                    await recorder.write(async () => {
+                        const cards = await openCards();
+                        if (imageId || scryfallMetadata) {
+                            await db.transaction('rw', db.cards, async () => {
+                                for (const { uuid, open } of cards) {
+                                    // A card the user edited meanwhile keeps its adjustments, and its picture if it was given one
+                                    const changed = open.front ? undefined : await db.cards.get(uuid);
+                                    if (changed?.imageId) continue;
+                                    await db.cards.update(uuid, {
+                                        imageId,
+                                        hasBuiltInBleed,
+                                        // Uploaded in "Auto": the bleed is measured from the picture
+                                        ...(isAutoUploadId(imageId) ? { autoBleed: true } : {}),
+                                        needsEnrichment,
+                                        ...(scryfallMetadata && {
+                                            colors: scryfallMetadata.colors,
+                                            cmc: scryfallMetadata.cmc,
+                                            type_line: scryfallMetadata.type_line,
+                                            rarity: scryfallMetadata.rarity,
+                                            mana_cost: scryfallMetadata.mana_cost,
+                                            token_parts: scryfallMetadata.token_parts,
+                                            needs_token: (scryfallMetadata.token_parts?.length ?? 0) > 0,
+                                        }),
+                                        overrides: intent.mpcId || changed?.overrides
+                                            ? { ...intent.cardOverrides, ...changed?.overrides }
+                                            : (intent.cardOverrides ?? undefined),
+                                        source: intent.localImageId ? ImageSource.UploadLibrary : ImageSource.MPC,
+                                    });
+                                }
+                            });
                         }
 
-                        await createLinkedBackCardsBulk(
-                            cardUuids.map(uuid => ({
-                                frontUuid: uuid,
-                                backImageId: backImageId,
-                                backName: backName,
-                                options: { hasBuiltInBleed: true, usesDefaultCardback: intent.linkedBackSource === ImageSource.Cardback, source: intent.linkedBackSource }
-                            }))
-                        );
-                    } else if (dfcBackInfo) {
-                        await createLinkedBackCardsBulk(
-                            cardUuids.map(uuid => ({
-                                frontUuid: uuid,
-                                backImageId: dfcBackInfo!.imageId,
-                                backName: dfcBackInfo!.name,
-                                options: { hasBuiltInBleed: false }
-                            }))
-                        );
-                    }
+                        const fronts = cards.filter(({ open }) => open.back).map(({ uuid }) => uuid);
+                        if (back) {
+                            await createLinkedBackCardsBulk(
+                                fronts.map(uuid => ({
+                                    frontUuid: uuid,
+                                    backImageId: back.imageId,
+                                    backName: back.name,
+                                    options: {
+                                        hasBuiltInBleed: back.hasBuiltInBleed, usesDefaultCardback: intent.linkedBackSource === ImageSource.Cardback || back.usesDefaultCardback,
+                                        source: back.source, overrides: back.overrides, printing: back.printing,
+                                    }
+                                }))
+                            );
+                        } else if (dfcBackInfo && !asksForBack(intent)) {
+                            await createLinkedBackCardsBulk(
+                                fronts.map(uuid => ({
+                                    frontUuid: uuid,
+                                    backImageId: dfcBackInfo!.imageId,
+                                    backName: dfcBackInfo!.name,
+                                    options: { hasBuiltInBleed: dfcBackInfo!.hasBuiltInBleed, source: dfcBackInfo!.source }
+                                }))
+                            );
+                        }
+                        if (intent.entry !== undefined) {
+                            for (const { uuid, open } of cards) await recorder.answered(intent.entry, uuid, 'found', open);
+                        }
+                    });
                 } catch (e) {
                     console.warn(`[ImportOrchestrator] Failed to resolve image for ${intent.name}:`, e);
-                    // Mark as error state
-                    const { db } = await import('../db');
-                    await db.transaction('rw', db.cards, async () => {
-                        for (const uuid of cardUuids) {
-                            await db.cards.update(uuid, {
+                    await recorder.write(async () => {
+                        for (const { uuid, open } of await openCards()) {
+                            if (open.front) await db.cards.update(uuid, {
                                 lookupError: 'Failed to load image'
                             });
+                            if (intent.entry !== undefined) await recorder.answered(intent.entry, uuid, 'unavailable', open);
                         }
                     });
                 }
             }
         };
 
-        updateCardsWithImages().catch(err =>
-            console.error('[ImportOrchestrator] Background image resolution failed:', err)
-        );
+        return {
+            finished: updateCardsWithImages().catch(err =>
+                console.error('[ImportOrchestrator] Background image resolution failed:', err)
+            ),
+        };
     }
 
-    /**
-     * Delegates to streamCards for fetching/batch processing.
-     */
     private static async executeStream(
         intents: ImportIntent[],
         source: typeof ImageSource.MPC | typeof ImageSource.Scryfall,
         options: OrchestratorOptions,
         reportProgress: (n: number) => void,
-        settings: ImportSettings
+        settings: ImportSettings,
+        step?: ImportStep,
     ) {
         const cardInfos: CardInfo[] = intents.map(i => ({
             name: i.name,
             set: i.set,
             number: i.number,
             quantity: i.quantity,
+            language: i.language, // From "lang:xx" on the line; the global language otherwise
             category: i.category,
             isToken: i.isToken,
-            mpcIdentifier: i.mpcId, // Map mpcId -> mpcIdentifier
-            overrides: i.cardOverrides, // Pass through card overrides for share import
+            mpcIdentifier: i.mpcId,
+            overrides: i.cardOverrides,
             linkedBackImageId: i.linkedBackImageId,
             linkedBackName: i.linkedBackName,
-            linkedBackSet: i.linkedBackSet, // New field for Scryfall back via share
-            linkedBackNumber: i.linkedBackNumber, // New field for Scryfall back via share
-            preferredImageId: i.preferredImageId, // Fidelity: Specific image ID
-            order: i.order, // Fidelity: Specific order
+            linkedBackSet: i.linkedBackSet,
+            linkedBackNumber: i.linkedBackNumber,
+            linkedBackGame: i.linkedBackGame,
+            linkedBackOverrides: i.linkedBackOverrides,
+            preferredImageId: i.preferredImageId,
+            order: i.order,
+            entry: i.entry,
+            line: i.line,
         }));
 
-        // Use settings from snapshot instead of re-fetching from store
         const language = settings.globalLanguage;
 
-        // Use provided signal or create managed controller for cleanup capability
         let signal: AbortSignal;
         let managedController: AbortController | null = null;
         if (options.signal) {
@@ -403,11 +438,17 @@ export class ImportOrchestrator {
                 onComplete: () => {
                     reportProgress(intents.length);
                 },
+                onCorrected: options.onCorrected,
+                onPrintingNotFound: options.onPrintingNotFound,
+                onNotFound: options.onNotFound,
+                onToChoose: options.onToChoose,
+                onUnreached: options.onUnreached,
+                step,
                 projectId: settings.projectId,
                 preferredSets: settings.favoriteScryfallSets,
+                recorder: options.recorder,
             });
         } finally {
-            // Clean up managed controller from the Set
             if (managedController) {
                 this.streamControllers.delete(managedController);
             }
@@ -415,205 +456,47 @@ export class ImportOrchestrator {
     }
 
     /**
-     * Resolves a single intent into CardOption data without adding it to the database.
-     * Used by ArtworkModal to preview/apply changes to existing cards.
+     * The card made from a community picture and the card data found by its name, not added to the
+     * database; its images count no reference yet. When no data is found the card has `needsEnrichment` set.
      */
-    static async resolve(intent: ImportIntent, projectId: string): Promise<import("./cardConverter").ResolvedCardData> {
-        const quantity = intent.quantity ?? 1;
-
-        // Strategy 1: Preloaded Data
-        if (intent.preloadedData) {
-            let imageId: string | undefined;
-            const data = intent.preloadedData;
-            if (data.imageUrls && data.imageUrls.length > 0) {
-                imageId = await addRemoteImage(data.imageUrls!, quantity, ImageSource.Scryfall, data.prints);
-            }
-
-            // DFC handling - extract back face info
-            const hasDfcBack = data.card_faces && data.card_faces.length > 1;
-            let backImageId: string | undefined;
-            let backFaceName: string | undefined;
-
-            if (hasDfcBack) {
-                const backFace = data.card_faces![1];
-                backFaceName = backFace.name;
-
-                // Fetch back face image
-                if (backFace.imageUrl) {
-                    backImageId = await addRemoteImage([backFace.imageUrl], quantity, ImageSource.Scryfall);
-                }
-            }
-
-            // Construct base card
-            const baseCard = {
-                name: data.name ?? intent.name,
-                set: data.set ?? intent.set,
-                number: data.number ?? intent.number,
-                lang: data.lang ?? 'en',
-                isUserUpload: false,
-                imageId: imageId,
-                colors: data.colors,
-                cmc: data.cmc,
-                type_line: data.type_line,
-                rarity: data.rarity,
-                mana_cost: data.mana_cost,
-                token_parts: data.token_parts,
-                needs_token: !!data.token_parts?.length,
-                isToken: intent.isToken,
-                category: intent.category,
-                hasBuiltInBleed: false,
-                needsEnrichment: false,
-                source: ImageSource.Scryfall,
-            };
-
-            // Expand to quantity
-            const cardsToAdd = Array.from({ length: quantity }, () => ({ ...baseCard }));
-
-            // Create back card tasks for DFCs
-            const backCardTasks = [];
-            if (hasDfcBack && backImageId) {
-                for (let i = 0; i < quantity; i++) {
-                    backCardTasks.push({
-                        frontIndex: i,
-                        backImageId,
-                        backName: backFaceName || 'Back',
-                        options: { hasBuiltInBleed: false, source: ImageSource.Scryfall }
-                    });
-                }
-            }
-
-            // Inject projectId into cardsToAdd
-            const scopedCardsToAdd = cardsToAdd.map(c => ({ ...c, projectId }));
-            return { cardsToAdd: scopedCardsToAdd, backCardTasks };
-        }
-
-        // Strategy 2: MPC ID
-        if (intent.mpcId) {
-            const url = getMpcAutofillImageUrl(intent.mpcId);
-            const imageId = await addRemoteImage([url], quantity, 'mpc');
-
-            // Start with base MPC card
-            const baseCard = {
+    static async resolveCommunityPicture(intent: ImportIntent & { mpcId: string }, projectId: string): Promise<ResolvedCardData> {
+        const imageId = await addRemoteImage([getMpcAutofillImageUrl(intent.mpcId)], 0, ImageSource.MPC);
+        const name = parseLineToIntent(intent.name).name || intent.name;
+        const catalogue = gameModule(gameOfSource(ImageSource.MPC, projectGameOf(useSettingsStore.getState()))).catalogue;
+        const known = (await catalogue?.cardData?.([name]))?.get(name.toLowerCase());
+        const data = known ? ImportOrchestrator.extractScryfallMetadata(known) : undefined;
+        const back = known ? await ImportOrchestrator.resolveDfcBack(known) : undefined;
+        return {
+            cardsToAdd: [{
                 name: intent.name,
                 set: intent.set,
                 number: intent.number,
                 lang: 'en',
-                isUserUpload: false, // MPC art, not custom upload
-                imageId: imageId,
+                isUserUpload: false,
+                imageId,
                 hasBuiltInBleed: true,
-                needsEnrichment: true, // Auto-enrich later if immediate lookup fails
+                needsEnrichment: !known,
                 isToken: intent.isToken,
                 category: intent.category,
                 projectId,
-                // Fields to be populated from Scryfall
-                colors: undefined as string[] | undefined,
-                cmc: undefined as number | undefined,
-                type_line: undefined as string | undefined,
-                rarity: undefined as string | undefined,
-                mana_cost: undefined as string | undefined,
-                token_parts: undefined as TokenPart[] | undefined,
-                needs_token: false,
+                ...data,
+                needs_token: !!data?.token_parts?.length,
                 source: ImageSource.MPC,
-            };
-
-            const backCardTasks: { frontIndex: number; backImageId: string; backName: string, options?: { hasBuiltInBleed?: boolean, source?: ImageSource } }[] = [];
-
-            // DFC & Metadata Enrichment
-            try {
-                // Fuzzy search/lookup
-                const scryfallCard = await fetchCardWithPrints(intent.name, false, false);
-                if (scryfallCard) {
-                    // Enrich metadata
-                    baseCard.needsEnrichment = false;
-                    const meta = ImportOrchestrator.extractScryfallMetadata(scryfallCard);
-                    Object.assign(baseCard, meta);
-                    baseCard.needs_token = !!meta.token_parts?.length;
-                    if (!intent.linkedBackImageId) {
-                        const dfcBack = await ImportOrchestrator.resolveDfcBack(scryfallCard, quantity);
-                        if (dfcBack) {
-                            for (let i = 0; i < quantity; i++) {
-                                backCardTasks.push({
-                                    frontIndex: i,
-                                    backImageId: dfcBack.imageId,
-                                    backName: dfcBack.name,
-                                    options: { hasBuiltInBleed: false, source: ImageSource.Scryfall }
-                                });
-                            }
-                        }
-                    }
-                }
-            } catch (e) {
-                console.warn(`[ImportOrchestrator.resolve] Failed to enrich MPC card ${intent.name}:`, e);
-            }
-
-            // Explicit Back handling (Priority 1)
-            if (intent.linkedBackImageId) {
-                // Clear any Scryfall-detected backs (since explicit overrides)
-                backCardTasks.length = 0;
-
-                let backImageId = intent.linkedBackImageId;
-                const backName = intent.linkedBackName || 'Back';
-
-                if (intent.linkedBackSource !== ImageSource.Cardback) {
-                    const backUrl = getMpcAutofillImageUrl(backImageId);
-                    backImageId = (await addRemoteImage([backUrl], quantity, 'mpc'))!;
-                }
-
-                for (let i = 0; i < quantity; i++) {
-                    backCardTasks.push({
-                        frontIndex: i,
-                        backImageId,
-                        backName,
-                        options: { hasBuiltInBleed: true, source: intent.linkedBackSource }
-                    });
-                }
-            }
-
-            const cardsToAdd = Array.from({ length: quantity }, () => ({ ...baseCard }));
-            return { cardsToAdd, backCardTasks };
-        }
-
-        // Strategy 3: Scryfall Search
-        // Fetch data from Scryfall API
-        let scryfallCard;
-        if (intent.set && intent.number) {
-            scryfallCard = await fetchCardBySetAndNumber(intent.set, intent.number);
-        } else {
-            // Fuzzy search
-            scryfallCard = await fetchCardWithPrints(intent.name, false, true);
-        }
-
-        if (!scryfallCard) {
-            throw new Error(`Card not found: ${intent.name}`);
-        }
-
-        return convertScryfallToCardOptions(scryfallCard, quantity, {
-            category: intent.category,
-            isToken: intent.isToken,
-            projectId
-        });
+            }],
+            backCardTasks: back ? [{ frontIndex: 0, backImageId: back.imageId, backName: back.name, hasBuiltInBleed: back.hasBuiltInBleed, source: back.source }] : [],
+        };
     }
 
-    // -------------------------------------------------------------------------
-    // Token Handling Methods
-    // -------------------------------------------------------------------------
-
-    /**
-     * Normalize a string for case-insensitive, Unicode-aware comparison.
-     * Handles: Æ→AE, accented chars, ligatures, etc.
-     */
+    /** For comparing names regardless of case, accents and compatibility ligatures. */
     private static normalizeString(s: string): string {
         return s
-            .normalize('NFKD')                    // Decompose ligatures (Æ → A + combining E)
-            .replace(/[\u0300-\u036f]/g, '')      // Remove combining diacritics
+            .normalize('NFKD')
+            .replace(/[\u0300-\u036f]/g, '')      // Combining diacritics
             .toLowerCase()
             .trim();
     }
 
-    /**
-     * Extract set/number from a Scryfall token URI
-     * e.g., "https://api.scryfall.com/cards/t2xm/4" -> { set: "t2xm", number: "4" }
-     */
+    /** "https://api.scryfall.com/cards/t2xm/4" -> { set: "t2xm", number: "4" } */
     private static extractTokenPrintFromUri(uri?: string): { set?: string; number?: string } {
         if (!uri) return {};
         try {
@@ -624,17 +507,18 @@ export class ImportOrchestrator {
                 return { set: parts[cardsIdx + 1], number: parts[cardsIdx + 2] };
             }
         } catch {
-            // Ignore parsing errors
+            // Not a URL
         }
         return {};
     }
 
-    /**
-     * Fetches token_parts data for cards that don't have it (e.g., MPC imports).
-     * Calls /api/cards/images/tokens in batches and updates the DB.
-     * @param signal - Abort signal
-     * @param preloadedCards - Optional pre-fetched cards to avoid redundant DB query
-     */
+    /** The catalogue's token lookup; undefined for a game that has no tokens. */
+    private static tokensOf(game: string) {
+        const module = gameModule(game);
+        return module.capabilities.tokens ? module.catalogue?.tokens : undefined;
+    }
+
+    /** Looks up and stores `token_parts` for the project's cards that lack it (e.g. MPC imports). */
     static async enrichTokenData(signal?: AbortSignal, preloadedCards?: CardOption[]): Promise<void> {
         const projectId = useProjectStore.getState().currentProjectId;
         if (!projectId) return;
@@ -643,31 +527,33 @@ export class ImportOrchestrator {
             .where('projectId').equals(projectId)
             .toArray();
 
-        // Find cards that don't have token_parts yet (likely MPC imports)
-        const cardsNeedingTokenLookup = cards.filter(c =>
-            c.token_parts === undefined &&
-            !c.linkedFrontId && // Skip back cards
-            !c.type_line?.toLowerCase().includes('token') // Skip tokens
-        );
-
-        if (cardsNeedingTokenLookup.length === 0) return;
+        const projectGame = projectGameOf(useSettingsStore.getState());
+        const needingByGame = new Map<string, CardOption[]>();
+        for (const c of cards) {
+            if (c.token_parts !== undefined) continue;
+            if (c.linkedFrontId) continue; // A back
+            if (c.type_line?.toLowerCase().includes('token')) continue;
+            const game = gameOfCard(c, projectGame);
+            if (!ImportOrchestrator.tokensOf(game)) continue;
+            needingByGame.set(game, [...(needingByGame.get(game) ?? []), c]);
+        }
 
         const CHUNK_SIZE = IMPORT_CONFIG.TOKEN_ENRICH_CHUNK_SIZE;
 
-        for (let i = 0; i < cardsNeedingTokenLookup.length; i += CHUNK_SIZE) {
+        for (const [game, cardsNeedingTokenLookup] of needingByGame) for (let i = 0; i < cardsNeedingTokenLookup.length; i += CHUNK_SIZE) {
             if (signal?.aborted) break;
 
             const chunk = cardsNeedingTokenLookup.slice(i, i + CHUNK_SIZE);
 
             try {
-                const tokenResult = await fetchTokenParts(
+                const tokenData = await ImportOrchestrator.tokensOf(game)!(
                     chunk.map(c => ({ name: c.name, set: c.set, number: c.number })),
                     signal
                 );
 
-                if (tokenResult.success && tokenResult.data.length > 0) {
+                if (tokenData.length > 0) {
                     await db.transaction('rw', db.cards, async () => {
-                        for (const data of tokenResult.data) {
+                        for (const data of tokenData) {
                             if (data.token_parts !== undefined) {
                                 const matchingCards = chunk.filter(c =>
                                     c.name.toLowerCase() === data.name.toLowerCase()
@@ -681,21 +567,17 @@ export class ImportOrchestrator {
                             }
                         }
                     });
-                } else if (!tokenResult.success) {
-                    // Log error but continue processing other chunks
-                    console.warn(`[TokenEnrich] Chunk failed: ${tokenResult.error.message}`);
                 }
             } catch (e) {
-                if (e instanceof Error && e.name === 'AbortError') throw e;
-                console.error("Token fetch chunk failed", e);
+                if (isAbortError(e)) throw e;
+                console.warn("[TokenEnrich] Chunk failed", e);
             }
         }
     }
 
     /**
-     * Computes missing tokens and imports them.
-     * @param options.skipExisting If true, skip tokens already in collection (for auto-import)
-     * @returns The ImportIntents that were processed
+     * Imports the tokens that the project's cards make.
+     * @param options.skipExisting skips tokens already in the project (for auto-import)
      */
     static async importMissingTokens(options: {
         skipExisting?: boolean;
@@ -711,7 +593,6 @@ export class ImportOrchestrator {
             return [];
         }
 
-        // Fetch cards once, share between enrichTokenData and token computation
         const cards = await db.cards
             .where('projectId').equals(projectId)
             .toArray();
@@ -720,15 +601,13 @@ export class ImportOrchestrator {
             return [];
         }
 
-        // Enrich cards that don't have token_parts, passing the already-fetched cards
         await this.enrichTokenData(signal, cards);
 
-        // Re-fetch cards from DB to get updated token_parts after enrichment
+        // Read again: enrichment writes token_parts to the database
         const enrichedCards = await db.cards
             .where('projectId').equals(projectId)
             .toArray();
 
-        // Build a set of existing card names to avoid re-fetching tokens already in collection
         const existingCardNames = new Set<string>();
         if (skipExisting) {
             for (const card of enrichedCards) {
@@ -738,24 +617,25 @@ export class ImportOrchestrator {
             }
         }
 
-        // Track seen tokens by normalized name only (set+number are preferences, not identity)
+        // By normalized name only: set and number are preferences, not identity
         const seenTokenNames = new Set<string>();
         const tokensToFetch: ImportIntent[] = [];
 
+        const projectGame = projectGameOf(useSettingsStore.getState());
         for (const card of enrichedCards) {
-            // Skip token cards themselves to avoid chaining into their token_parts
+            // Tokens are skipped to avoid chaining into their own token_parts
             if (card.type_line?.toLowerCase().includes("token")) continue;
 
-            // Skip cards without token_parts
             if (!card.token_parts || card.token_parts.length === 0) continue;
+
+            const game = gameOfCard(card, projectGame);
+            if (!ImportOrchestrator.tokensOf(game)) continue;
 
             for (const token of card.token_parts) {
                 if (!token.name) continue;
 
-                // Skip if this token is already in the collection (only for auto-import)
                 if (skipExisting && existingCardNames.has(token.name.toLowerCase())) continue;
 
-                // Normalize and deduplicate by name only (most efficient)
                 const normalizedName = this.normalizeString(token.name);
                 if (seenTokenNames.has(normalizedName)) continue;
                 seenTokenNames.add(normalizedName);
@@ -767,6 +647,7 @@ export class ImportOrchestrator {
                     number,
                     quantity: 1,
                     isToken: true,
+                    ...(game !== projectGame ? { game } : {}),
                 });
             }
         }
@@ -776,7 +657,6 @@ export class ImportOrchestrator {
             return [];
         }
 
-        // Import the tokens
         await this.process(tokensToFetch, {
             signal,
             onComplete

@@ -4,26 +4,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CardArtContent } from './CardArtContent';
 import * as uploadLibrary from '@/helpers/uploadLibrary';
-import { useUserPreferencesStore } from '@/store';
+import { useSettingsStore, useUserPreferencesStore } from '@/store';
 
 // Mock dependencies
 vi.mock('@/helpers/uploadLibrary');
 vi.mock('@/store');
-vi.mock('@/hooks/useScryfallSearch', () => ({
-    useScryfallSearch: () => ({ cards: [], hasResults: false })
+vi.mock('@/hooks/useCatalogueSearch', () => ({
+    useCatalogueSearch: () => ({ prints: [], answered: null, isLoading: false, hasSearched: false, error: null })
 }));
-vi.mock('@/hooks/useScryfallPrints', () => ({
-    useScryfallPrints: () => ({ prints: [] })
+vi.mock('@/hooks/useCataloguePrintings', () => ({
+    useCataloguePrintings: () => ({ prints: [], isLoading: false, hasSearched: false })
+}));
+vi.mock('@/hooks/useCatalogueSets', () => ({
+    useCatalogueSets: () => ({ sets: [], byId: new Map(), isLoading: false })
 }));
 vi.mock('@/hooks/useMpcSearch', () => ({
     useMpcSearch: () => ({ cards: [], filteredCards: [], filters: { sourceFilters: new Set(), tagFilters: new Set() } })
 }));
 
-vi.mock('@/helpers/scryfallApi', () => ({
+vi.mock('@/data/scryfall', () => ({
     getCardByName: vi.fn(),
     fetchScryfallSets: vi.fn().mockResolvedValue([]),
 }));
-import { getCardByName } from '@/helpers/scryfallApi';
+import { getCardByName } from '@/data/scryfall';
 
 // Mock filteredUploadLibraryItems since it's used inside the component logic via useMemo which calls filterUploadLibraryItems
 // Actually we can use the real implementation of filterCustomUploads if we don't mock it, but we mocked the whole module.
@@ -39,6 +42,8 @@ describe('CardArtContent Upload Library Logic', () => {
         (useUserPreferencesStore as any).mockImplementation((selector: any) => selector({
             preferences: {}
         }));
+        // A project of the default game
+        (useSettingsStore as any).mockImplementation((selector: any) => selector({}));
         (uploadLibrary.getUploadLibraryItems as any).mockResolvedValue(mockUploads);
         (uploadLibrary.filterUploadLibraryItems as any).mockImplementation((uploads: any[], filters: any) => {
             return uploads.filter(u => {
@@ -89,7 +94,7 @@ describe('CardArtContent Upload Library Logic', () => {
         fireEvent.click(linkBtn);
 
         // Input should appear
-        const input = screen.getByPlaceholderText('Search Scryfall...');
+        const input = screen.getByPlaceholderText('Search card name...');
         expect(input).toBeInTheDocument();
         expect(input).toHaveValue('Card A'); // Pre-filled with display name
 

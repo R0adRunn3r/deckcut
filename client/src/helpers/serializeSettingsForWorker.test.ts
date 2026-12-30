@@ -11,6 +11,10 @@ const mockSettingsState = vi.hoisted(() => ({
     noBleedTargetMode: "global" as const,
     noBleedTargetAmount: 3,
     darkenMode: "none" as const,
+    darkenApplyToScryfall: true,
+    darkenApplyToMpc: false,
+    darkenApplyToUploads: false,
+    darkenApplyToCardbacks: true,
     dpi: 300,
     pageWidth: 210,
     pageHeight: 297,
@@ -107,6 +111,15 @@ describe("serializeSettingsForWorker", () => {
 
             expect(result.darkenMode).toBe("none");
             expect(result.dpi).toBe(300);
+        });
+
+        it("should include the per-source darken toggles, cardbacks included", () => {
+            const result = serializePdfSettingsForWorker();
+
+            expect(result.darkenApplyToScryfall).toBe(true);
+            expect(result.darkenApplyToMpc).toBe(false);
+            expect(result.darkenApplyToUploads).toBe(false);
+            expect(result.darkenApplyToCardbacks).toBe(true);
         });
 
         it("should include withBleedSourceAmount", () => {

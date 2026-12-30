@@ -1,14 +1,6 @@
-/**
- * Moxfield API Helper
- *
- * Minimal wrapper for the Moxfield API to fetch deck data.
- * Uses server proxy to avoid CORS and Cloudflare issues.
- */
-
 import { API_BASE } from "@/constants";
+import { whenServerKnown } from "@/store/serverStatus";
 import { debugLog } from "./debug";
-
-// ----- Types based on Moxfield API response -----
 
 export interface MoxfieldCard {
     id: string;
@@ -48,18 +40,7 @@ export interface MoxfieldDeck {
     companionsCount: number;
 }
 
-// ----- URL Parsing -----
-
-/**
- * Extract deck ID from a Moxfield URL.
- *
- * Supports formats:
- * - https://moxfield.com/decks/ly1m26eBokyw3NnYO-yYNA
- * - https://www.moxfield.com/decks/ly1m26eBokyw3NnYO-yYNA
- * - moxfield.com/decks/ly1m26eBokyw3NnYO-yYNA
- *
- * @returns The deck ID (publicId), or null if invalid
- */
+/** The deck's publicId, from a URL such as "https://www.moxfield.com/decks/ly1m26eBokyw3NnYO-yYNA"; null when it is not one. */
 export function extractMoxfieldDeckId(url: string): string | null {
     if (!url) return null;
 
@@ -67,33 +48,23 @@ export function extractMoxfieldDeckId(url: string): string | null {
     return match?.[1] ?? null;
 }
 
-/**
- * Validate if a string is a Moxfield deck URL
- */
 export function isMoxfieldUrl(url: string): boolean {
     return extractMoxfieldDeckId(url) !== null;
 }
 
-// Type for Electron API exposed via preload
+// Exposed by the Electron preload script
 interface ElectronAPI {
     fetchMoxfieldDeck?: (deckId: string) => Promise<MoxfieldDeck>;
 }
 
-// Check if running in Electron
 const getElectronAPI = (): ElectronAPI | undefined => {
     return (window as { electronAPI?: ElectronAPI }).electronAPI;
 };
 
-/**
- * Fetch a deck from Moxfield by ID.
- *
- * In Electron: Uses IPC to fetch via Chromium's network stack (bypasses Cloudflare).
- * In Browser: Uses server proxy to handle Cloudflare protection.
- */
+/** Moxfield has no CORS and is behind Cloudflare: Electron fetches through Chromium's network stack, browsers through the server. */
 export async function fetchMoxfieldDeck(deckId: string): Promise<MoxfieldDeck> {
     const electronAPI = getElectronAPI();
 
-    // Try Electron's native fetch first (uses Chromium's network stack)
     if (electronAPI?.fetchMoxfieldDeck) {
         debugLog(`[moxfieldApi] Using Electron IPC for deck: ${deckId}`);
         try {
@@ -107,7 +78,9 @@ export async function fetchMoxfieldDeck(deckId: string): Promise<MoxfieldDeck> {
         }
     }
 
-    // Fall back to server proxy for web
+    if (!(await whenServerKnown())) {
+        throw new Error("Deck links need the Deckcut server.");
+    }
     debugLog(`[moxfieldApi] Using server proxy for deck: ${deckId}`);
     const response = await fetch(`${API_BASE}/api/moxfield/decks/${deckId}`);
 
@@ -124,8 +97,6 @@ export async function fetchMoxfieldDeck(deckId: string): Promise<MoxfieldDeck> {
     return result;
 }
 
-// ----- Card Extraction -----
-
 export interface ParsedMoxfieldCard {
     name: string;
     set: string;
@@ -133,16 +104,10 @@ export interface ParsedMoxfieldCard {
     quantity: number;
     scryfallId: string;
     category: string;
-    /** True if this card is a token (type_line contains 'Token') */
     isToken?: boolean;
 }
 
-/**
- * Normalize category name to title case for consistent filtering.
- * Handles both standard categories and custom user categories.
- */
 function normalizeCategory(boardType: string): string {
-    // Map Moxfield board types to title-cased categories
     const mapping: Record<string, string> = {
         mainboard: "Mainboard",
         sideboard: "Sideboard",
@@ -151,20 +116,13 @@ function normalizeCategory(boardType: string): string {
         companions: "Companion",
     };
 
-    // Check for standard mapping
     const normalized = mapping[boardType.toLowerCase()];
     if (normalized) return normalized;
 
-    // For custom categories, title-case them
     return boardType.charAt(0).toUpperCase() + boardType.slice(1).toLowerCase();
 }
 
-/**
- * Extract cards from a Moxfield deck response.
- *
- * Includes ALL cards from the deck (mainboard, sideboard, maybeboard, etc.)
- * with normalized category names for filtering.
- */
+/** The cards of all boards, including sideboard and maybeboard. */
 export function extractCardsFromDeck(deck: MoxfieldDeck): ParsedMoxfieldCard[] {
     const cards: ParsedMoxfieldCard[] = [];
 
@@ -178,7 +136,7 @@ export function extractCardsFromDeck(deck: MoxfieldDeck): ParsedMoxfieldCard[] {
 
     for (const board of boards) {
         for (const deckCard of Object.values(board.data)) {
-            // Detect tokens from type_line (e.g., "Token Creature — Human Soldier")
+            // "Token Creature — Human Soldier"
             const isToken = deckCard.card.type_line?.toLowerCase().includes('token');
 
             cards.push({
@@ -196,9 +154,6 @@ export function extractCardsFromDeck(deck: MoxfieldDeck): ParsedMoxfieldCard[] {
     return cards;
 }
 
-/**
- * Get a summary of the deck for display.
- */
 export function getDeckSummary(deck: MoxfieldDeck): { name: string; cardCount: number } {
     const cards = extractCardsFromDeck(deck);
     const cardCount = cards.reduce((sum, c) => sum + c.quantity, 0);

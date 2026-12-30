@@ -60,7 +60,7 @@ describe('App', () => {
         await waitFor(() => {
             const heading = screen.getByRole('heading', { level: 1, hidden: true });
             expect(heading).toBeDefined();
-            expect(heading.textContent).toContain('Proxxied');
+            expect(heading.textContent).toContain('Deckcut');
         });
     });
 

@@ -1,33 +1,42 @@
-/**
- * Share Helper - Serialization and API functions for deck sharing
- * 
- * Serializes cards using Scryfall UUIDs and MPC IDs (not full names) for compact storage.
- * Uses short keys for settings to minimize payload size.
- */
-
 import { API_BASE } from '../constants';
+import { whenServerKnown } from '../store/serverStatus';
 import type { CardOption, CardOverrides } from '@/types';
 import { extractMpcIdentifierFromImageId } from './mpcAutofillApi';
+import type { PrinterProfile } from './duplex/types';
+import { DEFAULT_BLEED_FILL, normaliseHexColor } from './bleedFill';
+import { DEFAULT_RESAMPLE } from './resample/kernel';
+import {
+    STANDARD_CARD_SIZE, isCardSizePresetId, isStandardCardSize, matchPreset, sanitiseCardSize,
+    type CardSizePresetId, type CardSizeUnit, type PictureFit,
+} from './cardSize';
+import { useSettingsStore } from '../store/settings';
+import { DEFAULT_GAME, gameIdentity, ownerOfPicture } from '@/games/descriptions';
+import { isEarlyGame, projectGameOf, projectGameOfCards, sourceOfCard, storedPictureSource } from '@/games/legacy';
 
-// ============================================================================
-// Types
-// ============================================================================
+/**
+ * [type, id, order, category?, overrides?, name?, imageId?], where type and id are:
+ * - "s": a card of the default game, "set/number". Also one of an early game (games/legacy.ts) whose imageId shows its game
+ * - "m": a community picture, by its file id
+ * - "b": a card back, by its image id
+ * - "g": a card of any other game, "game:source:set/number"
+ * A back has an imageId only when set and number do not identify its picture: the card has a `ref`,
+ * or belongs to a game that is not an early one.
+ * Any change to how existing projects are written changes the hash of links already shared.
+ */
+export type ShareCard = ['s' | 'm' | 'b' | 'g', string, number, string | null, Record<string, unknown> | null, string?, string?];
 
-/** Compact card representation: [type, id, order, category?, overrides?, name?, imageId?] */
-export type ShareCard = ['s' | 'm' | 'b', string, number, string | null, Record<string, unknown> | null, string?, string?];
-
-/** Share data structure */
 export interface ShareData {
     v: 1;                         // Schema version
-    c: ShareCard[];               // Cards
-    dfc?: [number, number][];     // DFC links: [frontIndex, backIndex]
-    st?: ShareSettings;           // Settings
-    skipped?: number;             // Count of skipped upload library items
+    c: ShareCard[];
+    dfc?: [number, number][];     // [frontIndex, backIndex]
+    st?: ShareSettings;
+    skipped?: number;             // Uploads left out
+    pp?: PrinterProfile;          // The project's printer profile
 }
 
 /**
- * Short-key settings for sharing
- * Maps all settings store values to compact keys
+ * Settings under short keys, to keep the payload small. Keys marked "not default" are written only
+ * when the value is not the default one, so that older links keep their hash.
  */
 export interface ShareSettings {
     // Layout
@@ -44,6 +53,20 @@ export interface ShareSettings {
     wbTa?: number;   // withBleedTargetAmount
     nbTm?: string;   // noBleedTargetMode
     nbTa?: number;   // noBleedTargetAmount
+    // Bleed fill (not default)
+    bf?: string;     // bleedFill
+    bsm?: string;    // bleedSolidMode
+    bsc?: string;    // bleedSolidColor
+    kt?: boolean;    // keepTransparency (only when off)
+    rf?: string;     // resampleFilter
+
+    // Card size (not default)
+    cs?: string;     // cardSizePreset
+    cw?: number;     // cardWidthMm
+    ch?: number;     // cardHeightMm
+    cr?: number;     // cardCornerRadiusMm
+    csu?: string;    // cardSizeUnit (only "in")
+    pf?: string;     // pictureFit (only "whole")
 
     // Darken
     dk?: string;   // darkenMode
@@ -72,8 +95,10 @@ export interface ShareSettings {
     bpX?: number;  // cardBackPositionX
     bpY?: number;  // cardBackPositionY
 
-    // User Preferences
-    pas?: string;  // preferredArtSource
+    // Game and picture sources
+    g?: string;    // activeTcg (not default, and only when the cards do not show it)
+    pas?: string;  // pictureSourceByGame of the default game
+    ps?: Record<string, string>; // pictureSourceByGame of the other games, when not their first source
     gl?: string;   // globalLanguage
     ait?: boolean; // autoImportTokens
     mfs?: boolean; // mpcFuzzySearch
@@ -88,13 +113,21 @@ export interface ShareSettings {
     fcat?: string[]; // filterCategories
     ffeat?: string[]; // filterFeatures
     fmt?: string;  // filterMatchType
+    ff?: Record<string, string[]>; // filterByFacet (not default)
 
     // Export
     em?: string;   // exportMode
     dsa?: boolean; // decklistSortAlpha
+
+    // Two-sided printing (not default)
+    tsp?: boolean; // twoSidedPrinting
+    tpi?: string;  // twoSidedProfileId
+    tbk?: string;  // twoSidedBacks
+    tbg?: string;  // twoSidedBackGuides
+    // "tbb" is reserved: old links can still have it, and it is ignored
+    pcbo?: Record<number, { x: number; y: number; rotation: number }>; // perCardBackOffsets
 }
 
-/** Full settings input type for serialization */
 export interface SettingsInput {
     pageSizePreset?: string;
     columns?: number;
@@ -107,6 +140,17 @@ export interface SettingsInput {
     withBleedTargetAmount?: number;
     noBleedTargetMode?: string;
     noBleedTargetAmount?: number;
+    cardSizePreset?: string;
+    cardWidthMm?: number;
+    cardHeightMm?: number;
+    cardCornerRadiusMm?: number;
+    cardSizeUnit?: string;
+    pictureFit?: string;
+    bleedFill?: string;
+    bleedSolidMode?: string;
+    bleedSolidColor?: string;
+    keepTransparency?: boolean;
+    resampleFilter?: string;
     darkenMode?: string;
     darkenContrast?: number;
     darkenEdgeWidth?: number;
@@ -128,7 +172,10 @@ export interface SettingsInput {
     useCustomBackOffset?: boolean;
     cardBackPositionX?: number;
     cardBackPositionY?: number;
+    /** Legacy: a single source for the whole project */
     preferredArtSource?: string;
+    activeTcg?: string;
+    pictureSourceByGame?: Record<string, string>;
     globalLanguage?: string;
     autoImportTokens?: boolean;
     mpcFuzzySearch?: boolean;
@@ -141,11 +188,17 @@ export interface SettingsInput {
     filterCategories?: string[];
     filterFeatures?: string[];
     filterMatchType?: string;
+    filterByFacet?: Record<string, readonly string[]>;
     exportMode?: string;
     decklistSortAlpha?: boolean;
+    twoSidedPrinting?: boolean;
+    twoSidedProfileId?: string | null;
+    twoSidedProfileCopy?: PrinterProfile | null;
+    twoSidedBacks?: string;
+    twoSidedBackGuides?: string;
+    perCardBackOffsets?: Record<number, { x: number; y: number; rotation: number }>;
 }
 
-/** API response types */
 interface CreateShareResponse {
     id: string;
     expiresAt: number;
@@ -155,10 +208,6 @@ interface LoadShareResponse {
     data: ShareData;
     expiresAt: number;
 }
-
-// ============================================================================
-// Override Key Mapping (full -> short)
-// ============================================================================
 
 const OVERRIDE_KEY_MAP: Record<string, string> = {
     brightness: 'br',
@@ -216,13 +265,6 @@ const OVERRIDE_KEY_REVERSE = Object.fromEntries(
     Object.entries(OVERRIDE_KEY_MAP).map(([k, v]) => [v, k])
 );
 
-// ============================================================================
-// Serialization Functions
-// ============================================================================
-
-/**
- * Compress CardOverrides to short keys
- */
 function compressOverrides(overrides: CardOverrides): Record<string, unknown> | null {
     const entries = Object.entries(overrides);
     if (entries.length === 0) return null;
@@ -235,9 +277,6 @@ function compressOverrides(overrides: CardOverrides): Record<string, unknown> | 
     return compressed;
 }
 
-/**
- * Expand short-key overrides back to full CardOverrides
- */
 function expandOverrides(compressed: Record<string, unknown>): CardOverrides {
     const expanded: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(compressed)) {
@@ -247,29 +286,31 @@ function expandOverrides(compressed: Record<string, unknown>): CardOverrides {
     return expanded as CardOverrides;
 }
 
-/**
- * Extract card identifier (Scryfall UUID or MPC ID) from a CardOption
- * Returns [type, id] or null if not shareable (upload library item)
- */
-function getCardIdentifier(card: CardOption): ['s' | 'm' | 'b', string] | null {
-    // 1. Check for Built-in Cardback
-    // This must come first because cardbacks might be misidentified as other types
+/** Type and id of a ShareCard; null when the card cannot be shared (an upload, or no picture). */
+function getCardIdentifier(card: CardOption): ['s' | 'm' | 'b' | 'g', string] | null {
+    // Must come first: card backs could be taken for other types
     if (card.imageId && card.imageId.startsWith('cardback_')) {
         return ['b', card.imageId];
     }
 
-    // Upload library items are not shareable
     if (card.isUserUpload) {
         return null;
     }
 
-    // 2. Check for MPC
     if (card.imageId) {
         const mpcId = extractMpcIdentifierFromImageId(card.imageId);
         if (mpcId) return ['m', mpcId];
     }
 
-    // 3. Scryfall
+    // An early game is named only when the picture's address does not show it, so that old projects keep their hash
+    const shown = ownerOfPicture(card.imageId)?.game;
+    const game = card.game || shown;
+    if (game && game !== DEFAULT_GAME && (shown !== game || !isEarlyGame(game))) {
+        if (!card.imageId || !card.set || !card.number) return null;
+        const source = sourceOfCard(card) ?? gameIdentity(game).sources[0]?.id ?? '';
+        return ['g', `${game}:${source}:${card.set}/${card.number}`];
+    }
+
     if (card.imageId && card.set && card.number) {
         return ['s', `${card.set}/${card.number}`];
     }
@@ -277,25 +318,57 @@ function getCardIdentifier(card: CardOption): ['s' | 'm' | 'b', string] | null {
     return null;
 }
 
-/**
- * Serialize cards for sharing
- */
+/** For the id of a "g" entry. */
+const gameOfEntry = (id: string): string => id.split(':')[0];
+
+/** Whether the picture is in the user's upload library, which nobody else has. */
+function isOwnPicture(card: CardOption): boolean {
+    return !!card.isUserUpload && !!card.imageId && !card.imageId.startsWith('cardback_') && !ownerOfPicture(card.imageId);
+}
+
+/** Number of cards a link leaves out, besides uploads. */
+export interface LeftOutOfShare {
+    /** The user has yet to choose among several cards */
+    waiting: number;
+    /** Not found, or still loading */
+    withoutPicture: number;
+}
+
+export function leftOutOfShare(cards: readonly CardOption[]): LeftOutOfShare {
+    const without = cards.filter((card) => !card.linkedFrontId && !card.imageId && !card.isUserUpload);
+    const waiting = without.filter((card) => card.awaitsChoice).length;
+    return { waiting, withoutPicture: without.length - waiting };
+}
+
+const counted = (count: number, one: string, several = `${one}s`) => (count > 0 ? [`${count} ${count === 1 ? one : several}`] : []);
+
+/** Interface text; null when nothing is left out. */
+export function shareLeavesOut({ skipped, waiting, withoutPicture }: LeftOutOfShare & { skipped: number }): string | null {
+    const parts = [
+        ...counted(skipped, "custom upload"),
+        ...counted(waiting, "card waiting for a choice", "cards waiting for a choice"),
+        ...counted(withoutPicture, "card without a picture", "cards without a picture"),
+    ];
+    if (parts.length === 0) return null;
+    return `${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0]} excluded`;
+}
+
 export function serializeCards(cards: CardOption[]): { shareCards: ShareCard[]; dfc: [number, number][]; skipped: number } {
     const shareCards: ShareCard[] = [];
     const dfc: [number, number][] = [];
     let skipped = 0;
 
-    // Map from original UUID to new index
     const uuidToIndex = new Map<string, number>();
 
-    // First pass: serialize shareable cards
     for (const card of cards) {
-        // Skip linked back cards (they'll be referenced via DFC links)
-        if (card.linkedFrontId) continue;
+        // Backs are added below, with their links
+        if (card.linkedFrontId) {
+            if (isOwnPicture(card)) skipped++;
+            continue;
+        }
 
         const identifier = getCardIdentifier(card);
         if (!identifier) {
-            // Only count as skipped if it's an actual user upload, not a placeholder
             if (card.isUserUpload) {
                 skipped++;
             }
@@ -311,35 +384,35 @@ export function serializeCards(cards: CardOption[]): { shareCards: ShareCard[]; 
             card.order,
             card.category || null,
             overrides,
-            card.name, // Include name
-            card.imageId, // Include exact image ID/URL for fidelity
+            card.name,
+            card.imageId,
         ]);
 
         uuidToIndex.set(card.uuid, shareCards.length - 1);
     }
 
-    // Second pass: build DFC links
     for (const card of cards) {
         if (card.linkedBackId) {
             const frontIndex = uuidToIndex.get(card.uuid);
             const backCard = cards.find(c => c.uuid === card.linkedBackId);
 
             if (frontIndex !== undefined && backCard) {
-                // The back card identifier
                 const backIdentifier = getCardIdentifier(backCard);
                 if (backIdentifier) {
                     const [type, id] = backIdentifier;
                     const backOverrides = backCard.overrides ? compressOverrides(backCard.overrides) : null;
 
-                    // Add back card to list
-                    shareCards.push([
+                    const entry: ShareCard = [
                         type,
                         id,
                         backCard.order,
                         backCard.category || null,
                         backOverrides,
-                        backCard.name, // Include name for back card too
-                    ]);
+                        backCard.name,
+                    ];
+                    const pictureNamed = type === 's' ? !!backCard.ref : type === 'g' && !isEarlyGame(gameOfEntry(id));
+                    if (pictureNamed) entry.push(backCard.imageId);
+                    shareCards.push(entry);
 
                     const backIndex = shareCards.length - 1;
                     dfc.push([frontIndex, backIndex]);
@@ -352,9 +425,25 @@ export function serializeCards(cards: CardOption[]): { shareCards: ShareCard[]; 
 }
 
 /**
- * Serialize settings for sharing (includes all editor-relevant settings)
+ * The game shown by the pictures of a share's cards; the default game when they show none or several.
+ * Writer and reader both derive it, so the game is written only when it is not this one.
  */
-export function serializeSettings(settings: SettingsInput): ShareSettings {
+export function gameShownByShareCards(shareCards: readonly ShareCard[] | undefined): string {
+    let shown: string | undefined;
+    for (const card of shareCards ?? []) {
+        const game = card[0] === 'g' ? gameOfEntry(card[1]) : ownerOfPicture(card[6])?.game;
+        if (!game) continue;
+        if (shown === undefined) shown = game;
+        else if (shown !== game) return DEFAULT_GAME;
+    }
+    return shown ?? DEFAULT_GAME;
+}
+
+/**
+ * @param cards the project's cards and their serialized form, used to correct a stored game that is
+ *   not the project's own, and to leave the game out when the cards show it
+ */
+export function serializeSettings(settings: SettingsInput, cards?: { all: readonly CardOption[]; shared: readonly ShareCard[] }): ShareSettings {
     const result: ShareSettings = {};
 
     // Layout
@@ -371,6 +460,25 @@ export function serializeSettings(settings: SettingsInput): ShareSettings {
     if (settings.withBleedTargetAmount !== undefined) result.wbTa = settings.withBleedTargetAmount;
     if (settings.noBleedTargetMode) result.nbTm = settings.noBleedTargetMode;
     if (settings.noBleedTargetAmount !== undefined) result.nbTa = settings.noBleedTargetAmount;
+    if (settings.bleedFill && settings.bleedFill !== DEFAULT_BLEED_FILL.bleedFill) result.bf = settings.bleedFill;
+    if (settings.bleedSolidMode && settings.bleedSolidMode !== DEFAULT_BLEED_FILL.bleedSolidMode) result.bsm = settings.bleedSolidMode;
+    const solidColor = normaliseHexColor(settings.bleedSolidColor);
+    if (solidColor && solidColor !== DEFAULT_BLEED_FILL.bleedSolidColor) result.bsc = solidColor;
+    if (settings.keepTransparency === false) result.kt = false;
+    if (settings.resampleFilter && settings.resampleFilter !== DEFAULT_RESAMPLE) result.rf = settings.resampleFilter;
+
+    // The numbers are always written with the preset's name: the name is only a label
+    if (settings.cardWidthMm !== undefined && settings.cardHeightMm !== undefined) {
+        const size = sanitiseCardSize({ widthMm: settings.cardWidthMm, heightMm: settings.cardHeightMm, cornerRadiusMm: settings.cardCornerRadiusMm });
+        if (!isStandardCardSize(size)) {
+            result.cs = isCardSizePresetId(settings.cardSizePreset) ? settings.cardSizePreset : matchPreset(size.widthMm, size.heightMm, size.cornerRadiusMm);
+            result.cw = size.widthMm;
+            result.ch = size.heightMm;
+            result.cr = size.cornerRadiusMm;
+        }
+    }
+    if (settings.cardSizeUnit === 'in') result.csu = 'in';
+    if (settings.pictureFit === 'whole') result.pf = 'whole';
 
     // Darken
     if (settings.darkenMode) result.dk = settings.darkenMode;
@@ -396,8 +504,17 @@ export function serializeSettings(settings: SettingsInput): ShareSettings {
     if (settings.cardBackPositionX !== undefined) result.bpX = settings.cardBackPositionX;
     if (settings.cardBackPositionY !== undefined) result.bpY = settings.cardBackPositionY;
 
+    // Game and picture sources
+    const game = cards ? projectGameOfCards(projectGameOf(settings), cards.all) : projectGameOf(settings);
+    if (game !== DEFAULT_GAME && (!isEarlyGame(game) || game !== gameShownByShareCards(cards?.shared))) result.g = game;
+    const defaultGameSource = storedPictureSource(settings, DEFAULT_GAME);
+    if (defaultGameSource) result.pas = defaultGameSource;
+    const otherSources = Object.entries(settings.pictureSourceByGame ?? {})
+        .filter(([id, source]) => id !== DEFAULT_GAME && !!source && source !== gameIdentity(id).sources[0]?.id)
+        .sort(([a], [b]) => a.localeCompare(b));
+    if (otherSources.length > 0) result.ps = Object.fromEntries(otherSources);
+
     // User Preferences
-    if (settings.preferredArtSource) result.pas = settings.preferredArtSource;
     if (settings.globalLanguage) result.gl = settings.globalLanguage;
     if (settings.autoImportTokens !== undefined) result.ait = settings.autoImportTokens;
     if (settings.mpcFuzzySearch !== undefined) result.mfs = settings.mpcFuzzySearch;
@@ -412,35 +529,87 @@ export function serializeSettings(settings: SettingsInput): ShareSettings {
     if (settings.filterCategories?.length) result.fcat = settings.filterCategories;
     if (settings.filterFeatures?.length) result.ffeat = settings.filterFeatures;
     if (settings.filterMatchType) result.fmt = settings.filterMatchType;
+    const chosen = chosenFilters(settings.filterByFacet);
+    if (Object.keys(chosen).length > 0) result.ff = chosen;
 
     // Export
     if (settings.exportMode) result.em = settings.exportMode;
     if (settings.decklistSortAlpha !== undefined) result.dsa = settings.decklistSortAlpha;
 
+    // Two-sided printing
+    if (settings.twoSidedPrinting) result.tsp = true;
+    if (settings.twoSidedProfileId) result.tpi = settings.twoSidedProfileId;
+    if (settings.twoSidedBacks && settings.twoSidedBacks !== 'own') result.tbk = settings.twoSidedBacks;
+    if (settings.twoSidedBackGuides && settings.twoSidedBackGuides !== 'hide') result.tbg = settings.twoSidedBackGuides;
+    if (settings.perCardBackOffsets && Object.keys(settings.perCardBackOffsets).length > 0) result.pcbo = settings.perCardBackOffsets;
+
     return result;
 }
 
-// ============================================================================
-// API Functions
-// ============================================================================
+/** Normalises `filterByFacet`, for writing and reading links: sorted, so that the hash is stable, and without empty or malformed entries. */
+export function chosenFilters(stored: unknown): Record<string, string[]> {
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+    return Object.fromEntries(Object.entries(stored)
+        .map(([filter, values]): [string, string[]] => [filter, Array.isArray(values) ? values.filter((value) => typeof value === 'string').sort() : []])
+        .filter(([, values]) => values.length > 0)
+        .sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+export interface SharedCardSize {
+    cardSizePreset: CardSizePresetId;
+    cardWidthMm: number;
+    cardHeightMm: number;
+    cardCornerRadiusMm: number;
+    cardSizeUnit: CardSizeUnit;
+    pictureFit: PictureFit;
+}
+
+/** Missing or unusable values give the standard size. The preset's name is kept only when it matches the link's size. */
+export function cardSizeFromShare(settings: ShareSettings | undefined): SharedCardSize {
+    const size = settings && settings.cw !== undefined && settings.ch !== undefined
+        ? sanitiseCardSize({ widthMm: settings.cw, heightMm: settings.ch, cornerRadiusMm: settings.cr })
+        : { ...STANDARD_CARD_SIZE };
+    const matched = matchPreset(size.widthMm, size.heightMm, size.cornerRadiusMm);
+    const named = settings?.cs;
+    return {
+        cardSizePreset: isCardSizePresetId(named) && (named === 'custom' || named === matched) ? named : matched,
+        cardWidthMm: size.widthMm,
+        cardHeightMm: size.heightMm,
+        cardCornerRadiusMm: size.cornerRadiusMm,
+        cardSizeUnit: settings?.csu === 'in' ? 'in' : 'mm',
+        pictureFit: settings?.pf === 'whole' ? 'whole' : 'fill',
+    };
+}
 
 /**
- * Create a share on the server and return the share URL
- * Uses projectId for stable share links - same project = same link
+ * A link without a game is of the game its cards show. Sources unknown to their game are dropped.
+ * `preferredArtSource` is cleared, so that a legacy preference does not put the project out of sync with its link.
  */
+export function gameFromShare(settings: ShareSettings | undefined, shareCards?: readonly ShareCard[]): { activeTcg: string; pictureSourceByGame: Record<string, string>; preferredArtSource: undefined } {
+    const pictureSourceByGame: Record<string, string> = {};
+    const keep = (game: string, source: unknown) => {
+        if (typeof source === 'string' && gameIdentity(game).sources.some((s) => s.id === source)) pictureSourceByGame[game] = source;
+    };
+    keep(DEFAULT_GAME, settings?.pas);
+    const others = settings?.ps;
+    if (others && typeof others === 'object') {
+        for (const [game, source] of Object.entries(others)) keep(game, source);
+    }
+    return {
+        activeTcg: typeof settings?.g === 'string' && settings.g ? settings.g : gameShownByShareCards(shareCards),
+        pictureSourceByGame,
+        preferredArtSource: undefined,
+    };
+}
+
 import { sortCards } from './dbUtils';
 
-/**
- * Create a share on the server and return the share URL
- * Uses projectId for stable share links - same project = same link
- */
+/** With a `projectId`, the same project always gets the same link. */
 export async function createShare(
     cards: CardOption[],
     settings: SettingsInput,
     projectId?: string
-): Promise<{ url: string; id: string; skipped: number }> {
-    // Sort cards by order to ensure the shared payload is ordered.
-    // This helps simple parsers and debugging, and aligns array order with 'order' property.
+): Promise<{ url: string; id: string; skipped: number } & LeftOutOfShare> {
     const sortedCards = sortCards(cards);
     const { shareCards, dfc, skipped } = serializeCards(sortedCards);
 
@@ -448,10 +617,28 @@ export async function createShare(
         throw new Error('No shareable cards in deck');
     }
 
+    // Callers may leave these settings out
+    const store = useSettingsStore.getState();
+    const withFill: SettingsInput = {
+        ...settings,
+        bleedFill: settings.bleedFill ?? store.bleedFill,
+        bleedSolidMode: settings.bleedSolidMode ?? store.bleedSolidMode,
+        bleedSolidColor: settings.bleedSolidColor ?? store.bleedSolidColor,
+        keepTransparency: settings.keepTransparency ?? store.keepTransparency,
+        resampleFilter: settings.resampleFilter ?? store.resampleFilter,
+        cardSizePreset: settings.cardSizePreset ?? store.cardSizePreset,
+        cardWidthMm: settings.cardWidthMm ?? store.cardWidthMm,
+        cardHeightMm: settings.cardHeightMm ?? store.cardHeightMm,
+        cardCornerRadiusMm: settings.cardCornerRadiusMm ?? store.cardCornerRadiusMm,
+        cardSizeUnit: settings.cardSizeUnit ?? store.cardSizeUnit,
+        pictureFit: settings.pictureFit ?? store.pictureFit,
+        filterByFacet: settings.filterByFacet ?? store.filterByFacet,
+    };
+
     const shareData: ShareData = {
         v: 1,
         c: shareCards,
-        st: serializeSettings(settings),
+        st: serializeSettings(withFill, { all: cards, shared: shareCards }),
     };
 
     if (dfc.length > 0) {
@@ -460,6 +647,15 @@ export async function createShare(
 
     if (skipped > 0) {
         shareData.skipped = skipped;
+    }
+
+    // Not part of the hashed state
+    if (settings.twoSidedProfileCopy) {
+        shareData.pp = settings.twoSidedProfileCopy;
+    }
+
+    if (!(await whenServerKnown())) {
+        throw new Error('Sharing needs the Deckcut server.');
     }
 
     const response = await fetch(`${API_BASE}/api/share`, {
@@ -475,17 +671,16 @@ export async function createShare(
 
     const result: CreateShareResponse = await response.json();
 
-    // Generate the share URL
     const baseUrl = window.location.origin + window.location.pathname;
     const url = `${baseUrl}?share=${result.id}`;
 
-    return { url, id: result.id, skipped };
+    return { url, id: result.id, skipped, ...leftOutOfShare(cards) };
 }
 
-/**
- * Load a share from the server
- */
 export async function loadShare(id: string): Promise<ShareData> {
+    if (!(await whenServerKnown())) {
+        throw new Error('Shared links need the Deckcut server.');
+    }
     const response = await fetch(`${API_BASE}/api/share/${id}?t=${Date.now()}`);
 
     if (!response.ok) {
@@ -500,19 +695,18 @@ export async function loadShare(id: string): Promise<ShareData> {
     return result.data;
 }
 
-/**
- * Get warnings about the share (e.g., upload library items being excluded)
- * Only warns about actual user uploads, not placeholder cards
- */
+/** Interface text about the cards a link would leave out. */
 export function getShareWarnings(cards: CardOption[]): string[] {
     const warnings: string[] = [];
 
     let uploadLibraryCount = 0;
     for (const card of cards) {
-        if (card.linkedFrontId) continue; // Skip backs
-        // Only count actual user uploads, not placeholders (undefined imageId)
+        if (card.linkedFrontId) {
+            // isUserUpload is not enough: a back copies it from its front, even when it shows a card back
+            if (isOwnPicture(card)) uploadLibraryCount++;
+            continue;
+        }
         if (card.isUserUpload && card.imageId) {
-            // Check if it's a built-in cardback, which IS shareable now
             if (card.imageId.startsWith('cardback_')) {
                 continue;
             }
@@ -523,14 +717,14 @@ export function getShareWarnings(cards: CardOption[]): string[] {
     if (uploadLibraryCount > 0) {
         warnings.push(`${uploadLibraryCount} upload library item${uploadLibraryCount > 1 ? 's' : ''} will be excluded`);
     }
+    const { waiting, withoutPicture } = leftOutOfShare(cards);
+    for (const left of [...counted(waiting, 'card waiting for a choice', 'cards waiting for a choice'), ...counted(withoutPicture, 'card without a picture', 'cards without a picture')]) {
+        warnings.push(`${left} will be excluded`);
+    }
 
     return warnings;
 }
 
-/**
- * Deserialize share data back to partial card info for import
- * Returns data suitable for streamCards import
- */
 export function deserializeForImport(data: ShareData): {
     cards: Array<{
         name?: string;
@@ -542,9 +736,12 @@ export function deserializeForImport(data: ShareData): {
         overrides?: CardOverrides;
         imageId?: string;
         order?: number;
+        /** When it is not the default game */
+        game?: string;
     }>;
     dfcLinks: [number, number][];
     settings?: ShareSettings;
+    profile?: PrinterProfile;
 } {
     const cards = data.c.map(([type, id, order, category, overrides, name, imageId]) => {
         if (type === 'm') {
@@ -565,9 +762,26 @@ export function deserializeForImport(data: ShareData): {
                 imageId,
                 order,
             };
+        } else if (type === 'g') {
+            const [game, , ...rest] = id.split(':');
+            const printing = rest.join(':');
+            const slash = printing.indexOf('/');
+            return {
+                name,
+                game,
+                set: slash >= 0 ? printing.slice(0, slash) : printing,
+                number: slash >= 0 ? printing.slice(slash + 1) : undefined,
+                category: category || undefined,
+                overrides: overrides ? expandOverrides(overrides) : undefined,
+                imageId,
+                order,
+            };
         } else {
-            // Scryfall: set/number format
-            const [set, number] = id.split('/');
+            // The card can be of another game, which its picture's address shows. Numbers can contain a slash
+            const slash = id.indexOf('/');
+            const set = slash >= 0 ? id.slice(0, slash) : id;
+            const number = slash >= 0 ? id.slice(slash + 1) : undefined;
+            const owner = ownerOfPicture(imageId);
             return {
                 name,
                 set,
@@ -576,6 +790,7 @@ export function deserializeForImport(data: ShareData): {
                 overrides: overrides ? expandOverrides(overrides) : undefined,
                 imageId,
                 order,
+                ...(owner && owner.game !== DEFAULT_GAME ? { game: owner.game } : {}),
             };
         }
     });
@@ -584,33 +799,29 @@ export function deserializeForImport(data: ShareData): {
         cards,
         dfcLinks: data.dfc || [],
         settings: data.st,
+        profile: data.pp,
     };
 }
 
-/**
- * Calculate a stable hash of the project state (cards + settings)
- * Used to detect if the user has modified their local copy since the last sync
- */
+/** Hash of what a link can hold of a project, to detect changes since the last sync. */
 export async function calculateStateHash(
     cards: CardOption[],
     settings: SettingsInput
 ): Promise<string> {
-    // Sort cards by order to ensure deterministic hash regardless of array/insertion order
     const sortedCards = [...cards].sort((a, b) => a.order - b.order);
     const { shareCards, dfc } = serializeCards(sortedCards);
-    const shareSettings = serializeSettings(settings);
+    const shareSettings = serializeSettings(settings, { all: cards, shared: shareCards });
 
-    // Create a stable object structure for hashing
-    const state = {
-        c: shareCards,
-        dfc,
-        st: shareSettings
-    };
+    return hashOfState({ c: shareCards, dfc, st: shareSettings });
+}
 
-    const json = JSON.stringify(state);
+/** The order of the keys is part of the hash. */
+export async function hashOfState({ c, dfc, st }: { c: ShareCard[]; dfc: [number, number][]; st: ShareSettings }): Promise<string> {
+    return hashOfText(JSON.stringify({ c, dfc, st }));
+}
 
-    // valid simple hash for this purpose (SHA-256 is good but async)
-    const msgBuffer = new TextEncoder().encode(json);
+export async function hashOfText(text: string): Promise<string> {
+    const msgBuffer = new TextEncoder().encode(text);
     const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');

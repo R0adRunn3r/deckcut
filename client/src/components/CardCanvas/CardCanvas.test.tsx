@@ -213,7 +213,7 @@ describe("CardCanvas", () => {
             );
 
             await waitFor(() => {
-                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(testBlob);
+                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(testBlob, { premultiplyAlpha: "none" });
             });
 
             await waitFor(() => {
@@ -256,7 +256,7 @@ describe("CardCanvas", () => {
             );
 
             await waitFor(() => {
-                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(testBlob1);
+                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(testBlob1, { premultiplyAlpha: "none" });
             });
 
             const initialCallCount = (globalThis.createImageBitmap as ReturnType<typeof vi.fn>).mock.calls.length;
@@ -273,7 +273,7 @@ describe("CardCanvas", () => {
 
             await waitFor(() => {
                 expect((globalThis.createImageBitmap as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(initialCallCount);
-                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(testBlob2);
+                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(testBlob2, { premultiplyAlpha: "none" });
             });
         });
 
@@ -293,7 +293,7 @@ describe("CardCanvas", () => {
             );
 
             await waitFor(() => {
-                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(distanceBlob);
+                expect(globalThis.createImageBitmap).toHaveBeenCalledWith(distanceBlob, { premultiplyAlpha: "none" });
             });
 
             await waitFor(() => {

@@ -28,7 +28,6 @@ export interface SharedFilterLayoutProps {
         dir: "asc" | "desc";
         onDirChange: (dir: "asc" | "desc") => void;
 
-        // Optional favorites logic for sort options
         favoriteSortValue?: string | null;
         onToggleFavoriteSort?: (value: string) => void;
     };
@@ -74,7 +73,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
 
     return (
         <FilterBarShell className={className}>
-            {/* 1. Global Favorites Toggle */}
             {favorites && favorites.hasAny && (
                 <button
                     onClick={favorites.onToggle}
@@ -91,13 +89,10 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                 </button>
             )}
 
-            {/* 2. Middle Children (Source Specifics) */}
             {children}
 
-            {/* 3. Extra Controls (e.g. Fuzzy Search) */}
             {extraControls}
 
-            {/* 4. Sort Controls */}
             {sort && (
                 <div className="flex items-center gap-2">
                     <SelectDropdown
@@ -119,7 +114,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                                 key={option.value}
                                 className="flex items-center gap-2 px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-600"
                             >
-                                {/* Favorite Star Button - Only show if callback provided */}
                                 {sort.onToggleFavoriteSort && (
                                     <button
                                         onClick={(e) => {
@@ -161,9 +155,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
 
                     <button
                         onClick={() => sort.onDirChange(sort.dir === "asc" ? "desc" : "asc")}
-                        // Note: Scryfall specific close-logic removed here for simplicity. 
-                        // If critical, handle via onClose prop on SelectDropdown.
-                        // But SelectDropdown's onClose handles clicks outside.
                         className="h-10 w-10 flex items-center justify-center rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white hover:bg-gray-50 dark:hover:bg-gray-600 flex-shrink-0"
                         title={sort.dir === "asc" ? "Ascending" : "Descending"}
                     >
@@ -176,7 +167,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                 </div>
             )}
 
-            {/* 5. View Options (Grouping) */}
             {viewOptions && viewOptions.groupBy !== undefined && (
                 <div className="flex items-center">
                     <button
@@ -195,7 +185,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                     </button>
                     {viewOptions.groupBy && (
                         <>
-                            {/* Star button to favorite this grouping state */}
                             {viewOptions.onToggleFavoriteGroupBy && (
                                 <button
                                     onClick={(e) => {
@@ -214,7 +203,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                                     />
                                 </button>
                             )}
-                            {/* Collapse/Expand All button */}
                             {viewOptions.onToggleCollapse && (
                                 <button
                                     onClick={viewOptions.onToggleCollapse}
@@ -239,7 +227,6 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                 </div>
             )}
 
-            {/* 6. Clear Button */}
             {clear && clear.show && (
                 <button
                     onClick={clear.onClear}
@@ -250,14 +237,12 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                 </button>
             )}
 
-            {/* Search Bar */}
             {searchBar && (
                 <div className="flex items-center flex-1 min-w-[200px]">
                     {searchBar}
                 </div>
             )}
 
-            {/* 7. Results Count */}
             {count && count.total !== undefined && (
                 <span className="h-10 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 ml-auto whitespace-nowrap text-xs flex items-center overflow-hidden flex-shrink-0">
                     {count.filtered !== undefined && count.filtered !== count.total && (
@@ -268,7 +253,7 @@ export function SharedFilterLayout(props: SharedFilterLayoutProps) {
                             <span className="w-px h-full bg-gray-300 dark:bg-gray-500" />
                         </>
                     )}
-                    <span className="h-full flex items-center px-2 text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-600">
+                    <span className="h-full flex items-center px-2 text-gray-500 dark:text-gray-300 bg-gray-50 dark:bg-gray-600">
                         {count.total}
                     </span>
                 </span>

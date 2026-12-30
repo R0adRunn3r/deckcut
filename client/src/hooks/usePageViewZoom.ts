@@ -45,7 +45,7 @@ export function usePageViewZoom({
         const prevZoom = prevZoomRef.current;
         if (prevZoom === zoom) return;
 
-        // Mobile Pinch: Zoom about pinch center using relative movement.
+        // Zoom about the pinch center
         if (mobile && pinchState.current.active) {
             const { x: currX, y: currY } = pinchState.current;
             const { x: prevX, y: prevY } = lastPinchPosRef.current;
@@ -54,10 +54,8 @@ export function usePageViewZoom({
             container.scrollLeft = (container.scrollLeft + prevX) * ratio - currX;
             container.scrollTop = (container.scrollTop + prevY) * ratio - currY;
 
-            // Update last pinch pos for next frame
             lastPinchPosRef.current = { x: currX, y: currY };
         } else if (mobile) {
-            // Mobile Fallback: Zoom about center.
             const cx = container.clientWidth / 2;
             const cy = container.clientHeight / 2;
             const ratio = zoom / prevZoom;
@@ -67,10 +65,9 @@ export function usePageViewZoom({
         } else {
             const { y: ratioY } = lastCenterOffsetRef.current;
 
-            // Horizontal: Always center
             const targetScrollLeft = (container.scrollWidth - container.clientWidth) / 2;
 
-            // Vertical: Maintain relative scroll percentage.
+            // Keep the relative vertical scroll position
             const maxScrollTop = container.scrollHeight - container.clientHeight;
             const targetScrollTop = ratioY * maxScrollTop;
 
@@ -78,7 +75,6 @@ export function usePageViewZoom({
             container.scrollTop = targetScrollTop;
         }
 
-        // Update the offset ref to match the new reality
         updateCenterOffset();
 
         prevZoomRef.current = zoom;
@@ -90,7 +86,6 @@ export function usePageViewZoom({
         return () => window.removeEventListener("resize", updateCenterOffset);
     }, [updateCenterOffset]);
 
-    // Handle Pinch-to-Zoom on Mobile
     usePinch(
         ({ offset: [s], origin: [ox, oy], first, last, event }) => {
             if (event.type === 'wheel') return;
@@ -137,10 +132,10 @@ export function usePageViewZoom({
         }
     );
 
-    // Handle Shift+Drag to Zoom (for DevTools emulation / Desktop)
+    // Shift+drag zooms on desktop, e.g. in DevTools touch emulation
     useDrag(
         ({ movement: [, my], shiftKey, first, last, memo = zoom, event }) => {
-            // Ignore keyboard events (Shift + Arrow keys should not trigger zoom)
+            // Shift+arrow keys also reach useDrag
             if (event && event.type.startsWith('key')) {
                 return memo;
             }
@@ -160,24 +155,22 @@ export function usePageViewZoom({
             target: document,
             eventOptions: { passive: false, capture: true },
             enabled: active,
-            pointer: { touch: false }, // Desktop only - suppress touch-action warning
+            pointer: { touch: false }, // avoids the touch-action warning
         }
     );
 
-    // Desktop: Center view logic
     useEffect(() => {
         if (mobile) return;
 
         const container = scrollContainerRef.current;
         if (!container) return;
 
-        // Allow layout to update
+        // Wait for the layout to update
         requestAnimationFrame(() => {
             const x = (container.scrollWidth - container.clientWidth) / 2;
             const y = (container.scrollHeight - container.clientHeight) / 2;
             container.scrollTo(x, y);
 
-            // Update the center offset ref so subsequent zooms are correct
             updateCenterOffset();
         });
     }, [pageWidth, pageHeight, updateCenterOffset, mobile]);

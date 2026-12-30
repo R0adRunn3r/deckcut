@@ -36,12 +36,10 @@ export function ResizeHandle({
                 onReset?.();
             }}
         >
-            {/* Visible line */}
             <div className="absolute inset-y-0 left-1/2 w-[1px] bg-transparent group-hover:bg-blue-500 transition-colors" />
 
-            {/* Pill Button */}
             <button
-                // Allow drag start when clicking button (removed stopPropagation)
+                // Mouse down is not stopped, so that a drag can start on the button
                 onClick={(e) => {
                     e.stopPropagation();
                     onToggle();

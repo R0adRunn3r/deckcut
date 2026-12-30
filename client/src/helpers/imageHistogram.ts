@@ -1,24 +1,6 @@
-/**
- * Image histogram utilities for calculating image brightness characteristics.
- * Used to auto-detect optimal darknessFactor for the darken effect.
- */
-
 import { computeDarknessFactorFromPixels } from "./imageProcessing";
 
-/**
- * Calculate the darkness factor from an image blob using luminance histogram analysis.
- * 
- * Algorithm:
- * 1. Build luminance histogram (sampled every 4th pixel for speed)
- * 2. Find 10th percentile luminance (p10)
- * 3. darknessFactor = clamp((90 - p10) / 70, 0, 1)
- * 
- * Dark images (low p10) → higher factor → stronger darken effect
- * Light images (high p10) → lower factor → weaker darken effect
- * 
- * @param blob - The image blob to analyze
- * @returns Promise resolving to darknessFactor (0-1)
- */
+/** 0..1, higher for darker images; 0.5 when the image cannot be read. */
 export async function calculateDarknessFactorFromBlob(blob: Blob): Promise<number> {
     return new Promise((resolve) => {
         const img = new Image();
@@ -26,7 +8,6 @@ export async function calculateDarknessFactorFromBlob(blob: Blob): Promise<numbe
 
         img.onload = () => {
             try {
-                // Use OffscreenCanvas if available, otherwise regular Canvas
                 const canvas = typeof OffscreenCanvas !== 'undefined'
                     ? new OffscreenCanvas(img.width, img.height)
                     : document.createElement('canvas');
@@ -46,12 +27,11 @@ export async function calculateDarknessFactorFromBlob(blob: Blob): Promise<numbe
                 ctx.drawImage(img, 0, 0);
                 const imageData = ctx.getImageData(0, 0, img.width, img.height);
 
-                // Use shared utility for histogram calculation
                 const darknessFactor = computeDarknessFactorFromPixels(imageData.data);
                 resolve(darknessFactor);
             } catch (err) {
                 console.error('[imageHistogram] Error calculating darkness factor:', err);
-                resolve(0.5); // Default fallback
+                resolve(0.5);
             } finally {
                 URL.revokeObjectURL(url);
             }

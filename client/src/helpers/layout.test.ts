@@ -8,7 +8,7 @@ import {
     type CardLayoutInfo,
 } from './layout';
 import type { CardOption } from '../../../shared/types';
-import { CONSTANTS } from '@/constants/commonConstants';
+import { STANDARD_CARD_SIZE } from "@/helpers/cardSize";
 
 describe('getCardTargetBleed', () => {
     const globalBleedWidth = 5; // 5mm global default
@@ -112,12 +112,12 @@ describe('computeCardLayouts', () => {
             { uuid: '2', name: 'Card 2', order: 1, isUserUpload: false, hasBuiltInBleed: true },
         ];
 
-        const layouts = computeCardLayouts(cards, sourceSettings, globalBleedWidth);
+        const layouts = computeCardLayouts(cards, sourceSettings, globalBleedWidth, STANDARD_CARD_SIZE);
 
         expect(layouts).toHaveLength(2);
         expect(layouts[0].bleedMm).toBe(3); // noBleed uses global
-        expect(layouts[0].cardWidthMm).toBe(CONSTANTS.CARD_WIDTH_MM + 3 * 2);
-        expect(layouts[0].cardHeightMm).toBe(CONSTANTS.CARD_HEIGHT_MM + 3 * 2);
+        expect(layouts[0].cardWidthMm).toBe(STANDARD_CARD_SIZE.widthMm + 3 * 2);
+        expect(layouts[0].cardHeightMm).toBe(STANDARD_CARD_SIZE.heightMm + 3 * 2);
         expect(layouts[1].bleedMm).toBe(3); // withBleed uses global
     });
 });
@@ -133,16 +133,16 @@ describe('computeGridDimensions', () => {
             { cardWidthMm: 65, cardHeightMm: 90, bleedMm: 1 },
         ];
 
-        const result = computeGridDimensions(layouts, 3, 2);
+        const result = computeGridDimensions(layouts, 3, 2, STANDARD_CARD_SIZE);
 
         // Column widths: max of each column
-        expect(result.colWidthsMm[0]).toBe(Math.max(CONSTANTS.CARD_WIDTH_MM, 65, 67)); // Col 0: cards 0, 3
-        expect(result.colWidthsMm[1]).toBe(Math.max(CONSTANTS.CARD_WIDTH_MM, 66, 63)); // Col 1: cards 1, 4
-        expect(result.colWidthsMm[2]).toBe(Math.max(CONSTANTS.CARD_WIDTH_MM, 64, 65)); // Col 2: cards 2, 5
+        expect(result.colWidthsMm[0]).toBe(Math.max(STANDARD_CARD_SIZE.widthMm, 65, 67)); // Col 0: cards 0, 3
+        expect(result.colWidthsMm[1]).toBe(Math.max(STANDARD_CARD_SIZE.widthMm, 66, 63)); // Col 1: cards 1, 4
+        expect(result.colWidthsMm[2]).toBe(Math.max(STANDARD_CARD_SIZE.widthMm, 64, 65)); // Col 2: cards 2, 5
 
         // Row heights: max of each row
-        expect(result.rowHeightsMm[0]).toBe(Math.max(CONSTANTS.CARD_HEIGHT_MM, 90, 89, 91)); // Row 0: cards 0, 1, 2
-        expect(result.rowHeightsMm[1]).toBe(Math.max(CONSTANTS.CARD_HEIGHT_MM, 92, 88, 90)); // Row 1: cards 3, 4, 5
+        expect(result.rowHeightsMm[0]).toBe(Math.max(STANDARD_CARD_SIZE.heightMm, 90, 89, 91)); // Row 0: cards 0, 1, 2
+        expect(result.rowHeightsMm[1]).toBe(Math.max(STANDARD_CARD_SIZE.heightMm, 92, 88, 90)); // Row 1: cards 3, 4, 5
     });
 
     it('should handle card spacing', () => {
@@ -151,17 +151,17 @@ describe('computeGridDimensions', () => {
             { cardWidthMm: 63, cardHeightMm: 88, bleedMm: 0 },
         ];
 
-        const result = computeGridDimensions(layouts, 2, 1, 5);
+        const result = computeGridDimensions(layouts, 2, 1, STANDARD_CARD_SIZE, 5);
 
         expect(result.totalGridWidthMm).toBe(63 * 2 + 5); // 2 columns + 1 gap
         expect(result.totalGridHeightMm).toBe(88); // 1 row, no gaps
     });
 
     it('should handle empty layouts', () => {
-        const result = computeGridDimensions([], 3, 2);
+        const result = computeGridDimensions([], 3, 2, STANDARD_CARD_SIZE);
 
-        expect(result.colWidthsMm).toEqual([CONSTANTS.CARD_WIDTH_MM, CONSTANTS.CARD_WIDTH_MM, CONSTANTS.CARD_WIDTH_MM]);
-        expect(result.rowHeightsMm).toEqual([CONSTANTS.CARD_HEIGHT_MM, CONSTANTS.CARD_HEIGHT_MM]);
+        expect(result.colWidthsMm).toEqual([STANDARD_CARD_SIZE.widthMm, STANDARD_CARD_SIZE.widthMm, STANDARD_CARD_SIZE.widthMm]);
+        expect(result.rowHeightsMm).toEqual([STANDARD_CARD_SIZE.heightMm, STANDARD_CARD_SIZE.heightMm]);
     });
 });
 

@@ -9,6 +9,7 @@ export default defineConfig({
             'client',
             'server',
             'scripts',
+            { test: { name: 'relay', environment: 'node', include: ['relay/**/*.test.ts'] } },
         ],
     },
 });

@@ -2,21 +2,16 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CardArtFilterBar } from './CardArtFilterBar';
 import type { UploadLibraryItem } from '@/helpers/uploadLibrary';
-import type { CardArtFilterBarProps, ScryfallFilterProps } from './CardArtFilterBar';
+import type { CardArtFilterBarProps, CatalogueFilterProps } from './CardArtFilterBar';
 import type { MpcAutofillCard } from '@/helpers/mpcAutofillApi';
-import type { ScryfallSet } from '../../../../../shared/types';
 import { useUserPreferencesStore } from '@/store';
-import { fetchScryfallSets } from '@/helpers/scryfallApi';
+import { gameModule } from '@/games/registry';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 
 // Mock dependencies
 vi.mock('@/store', () => ({
     useSettingsStore: vi.fn(() => false), // mpcFuzzySearch default
     useUserPreferencesStore: vi.fn(),
-}));
-
-vi.mock('@/helpers/scryfallApi', () => ({
-    fetchScryfallSets: vi.fn(() => Promise.resolve([])),
 }));
 
 // Mock SelectDropdown to simplify testing and avoid portal/listener issues
@@ -43,28 +38,22 @@ vi.mock('./SelectDropdown', () => ({
 }));
 
 describe('CardArtFilterBar', () => {
-    const mockToggleFavoriteScryfallSet = vi.fn();
     const mockToggleFavoriteMpcSource = vi.fn();
     const mockToggleFavoriteMpcTag = vi.fn();
     const mockSetFavoriteMpcDpi = vi.fn();
     const mockSetFavoriteMpcSort = vi.fn();
-    const mockSetFavoriteScryfallSort = vi.fn();
 
     const mockStoreState = {
         preferences: {
             favoriteMpcSources: [],
             favoriteMpcTags: [],
-            favoriteScryfallSets: [],
             favoriteMpcDpi: null,
             favoriteMpcSort: null,
-            favoriteScryfallSort: null,
         },
-        toggleFavoriteScryfallSet: mockToggleFavoriteScryfallSet,
         toggleFavoriteMpcSource: mockToggleFavoriteMpcSource,
         toggleFavoriteMpcTag: mockToggleFavoriteMpcTag,
         setFavoriteMpcDpi: mockSetFavoriteMpcDpi,
         setFavoriteMpcSort: mockSetFavoriteMpcSort,
-        setFavoriteScryfallSort: mockSetFavoriteScryfallSort,
     };
 
     beforeEach(() => {
@@ -74,94 +63,36 @@ describe('CardArtFilterBar', () => {
         });
     });
 
-    describe('Scryfall Mode', () => {
-        const defaultProps: CardArtFilterBarProps = {
-            mode: 'scryfall',
-            availableSets: new Set(['LEA', 'LEB']),
-            selectedSets: new Set(),
-            onSelectSet: vi.fn(),
-            sortBy: 'released',
-            setSortBy: vi.fn(),
-            sortDir: 'desc',
-            setSortDir: vi.fn(),
-            groupBySet: false,
-            onToggleGroupBySet: vi.fn(),
-            collapsedSets: new Set(),
-            setCollapsedSets: vi.fn(),
-            allSetsCollapsed: false,
-            setAllSetsCollapsed: vi.fn(),
-            searchMode: 'prints',
-            setSearchMode: vi.fn(),
-        };
-
-        it('renders Scryfall filter controls', async () => {
-            vi.mocked(fetchScryfallSets).mockResolvedValue([
-                { code: 'LEA', name: 'Alpha', released_at: '1993-08-05' } as unknown as ScryfallSet,
-                { code: 'LEB', name: 'Beta', released_at: '1993-10-04' } as unknown as ScryfallSet,
-            ]);
-
-            render(<CardArtFilterBar {...defaultProps} />);
-
-            // Wait for sets to load
-            await waitFor(() => {
-                expect(fetchScryfallSets).toHaveBeenCalled();
-            });
-
-            // Check for Sort Dropdown label (default released)
-            expect(screen.getByText('Release Date')).toBeInTheDocument();
-
-            // Check for Set Dropdown button
+    describe('catalogue mode', () => {
+        // The bar itself is tested in CatalogueFilterBar.test.tsx: here, that the mode reaches it
+        it("shows the bar of a game's catalogue, with the sorts its source declares", () => {
+            const source = gameModule('mtg').sources[0];
+            const props: CatalogueFilterProps = {
+                mode: 'catalogue',
+                game: 'mtg',
+                source,
+                sets: [],
+                availableSets: new Set(['lea', 'leb']),
+                selectedSets: new Set(),
+                onSelectSet: vi.fn(),
+                sortBy: source.sorts[0].id,
+                setSortBy: vi.fn(),
+                sortDir: 'desc',
+                setSortDir: vi.fn(),
+                groupBySet: false,
+                onToggleGroupBySet: vi.fn(),
+                collapsedSets: new Set(),
+                setCollapsedSets: vi.fn(),
+                allSetsCollapsed: false,
+                setAllSetsCollapsed: vi.fn(),
+                choices: {},
+                onChoose: vi.fn(),
+                switches: {},
+                onSwitch: vi.fn(),
+            };
+            render(<CardArtFilterBar {...props} />);
+            expect(screen.getByText(source.sorts[0].label)).toBeInTheDocument();
             expect(screen.getByText('Set')).toBeInTheDocument();
-
-            // Open Sort dropdown
-            fireEvent.click(screen.getByText('Release Date'));
-            expect(screen.getByText('Set Name')).toBeInTheDocument();
-        });
-
-        it('loads and displays sets', async () => {
-            vi.mocked(fetchScryfallSets).mockResolvedValue([
-                { code: 'LEA', name: 'Alpha', released_at: '1993-08-05' } as unknown as ScryfallSet,
-                { code: 'LEB', name: 'Beta', released_at: '1993-10-04' } as unknown as ScryfallSet,
-            ]);
-
-            render(<CardArtFilterBar {...defaultProps} />);
-
-            await waitFor(() => {
-                expect(fetchScryfallSets).toHaveBeenCalled();
-            });
-
-            // Open Set dropdown
-            const setButton = screen.getByText('Set').closest('button');
-            fireEvent.click(setButton!);
-
-            await waitFor(() => {
-                expect(screen.getByText('Alpha')).toBeInTheDocument();
-                expect(screen.getByText('Beta')).toBeInTheDocument();
-            });
-        });
-
-        it('handles set selection', async () => {
-            vi.mocked(fetchScryfallSets).mockResolvedValue([
-                { code: 'LEA', name: 'Alpha', released_at: '1993-08-05' } as unknown as ScryfallSet,
-            ]);
-
-            render(<CardArtFilterBar {...defaultProps} />);
-
-            await waitFor(() => {
-                expect(fetchScryfallSets).toHaveBeenCalled();
-            });
-
-            // Open Set dropdown
-            const setButton = screen.getByText('Set').closest('button');
-            fireEvent.click(setButton!);
-
-            await waitFor(() => screen.getByText('Alpha'));
-
-            // Click Alpha checkbox
-            const alphaOption = screen.getByText('Alpha');
-            fireEvent.click(alphaOption); // Clicking label triggers checkbox change in our component structure usually
-
-            expect((defaultProps as ScryfallFilterProps).onSelectSet).toHaveBeenCalledWith(new Set(['LEA']));
         });
     });
 
@@ -225,6 +156,43 @@ describe('CardArtFilterBar', () => {
 
             expect(screen.getByText('Source A')).toBeInTheDocument();
             expect(screen.getByText('Source B')).toBeInTheDocument();
+        });
+
+        describe('deselecting all favorites', () => {
+            const deselect = (preferences: Record<string, unknown>, filters: Record<string, unknown>) => {
+                const state = {
+                    preferences: { favoriteMpcSources: ['Source A'], favoriteMpcTags: [], favoriteMpcDpi: null, favoriteMpcSort: null, ...preferences },
+                };
+                (useUserPreferencesStore as unknown as ReturnType<typeof vi.fn>).mockImplementation((selector: (s: typeof state) => unknown) => selector(state));
+                const setMinDpi = vi.fn();
+                const setSortBy = vi.fn();
+                const props = {
+                    ...defaultProps,
+                    filters: { ...(defaultProps as Extract<CardArtFilterBarProps, { mode: 'mpc' }>).filters, sourceFilters: new Set(['Source A']), ...filters },
+                    setMinDpi,
+                    setSortBy,
+                } as CardArtFilterBarProps;
+                render(<CardArtFilterBar {...props} />);
+                fireEvent.click(screen.getByTitle('Deselect all favorites'));
+                return { setMinDpi, setSortBy };
+            };
+
+            it('keeps the resolution and the sort when neither is a favorite', () => {
+                const { setMinDpi, setSortBy } = deselect({}, { minDpi: 0, sortBy: 'name' });
+                expect(setMinDpi).not.toHaveBeenCalled();
+                expect(setSortBy).not.toHaveBeenCalled();
+            });
+
+            it('treats "Any" as a favorite resolution like the others', () => {
+                const { setMinDpi } = deselect({ favoriteMpcDpi: 0 }, { minDpi: 0, sortBy: 'name' });
+                expect(setMinDpi).toHaveBeenCalledWith(800);
+            });
+
+            it('returns a favorite resolution and sort to the defaults of the search', () => {
+                const { setMinDpi, setSortBy } = deselect({ favoriteMpcDpi: 1200, favoriteMpcSort: 'name' }, { minDpi: 1200, sortBy: 'name' });
+                expect(setMinDpi).toHaveBeenCalledWith(800);
+                expect(setSortBy).toHaveBeenCalledWith('dpi');
+            });
         });
     });
 

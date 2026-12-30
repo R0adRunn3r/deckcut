@@ -1,18 +1,35 @@
 import { API_BASE } from "@/constants";
 import { db, type Image, type Cardback } from "../db";
-import { ImageProcessor, Priority } from "../helpers/imageProcessor";
+import { ImageProcessor, Priority, QUEUE_FULL } from "../helpers/imageProcessor";
 import { useSettingsStore, useProjectStore } from "../store";
 import { useLoadingStore } from "../store/loading";
+import { usePictureFailures } from "../store/pictureFailures";
 import { markCardProcessed, markCardFailed } from "../helpers/importSession";
 import { ImageSource, type CardOption } from "../../../shared/types";
+import { ownerOfPicture, pictureGroupOf } from "@/games/descriptions";
+import { sourceOfCard } from "@/games/legacy";
 import { useCallback, useRef, useState, useEffect } from "react";
-import { getEffectiveBleedMode, getEffectiveExistingBleedMm, getExpectedBleedWidth, getHasBuiltInBleed, type GlobalSettings } from "../helpers/imageSpecs";
-import { toProxied } from "../helpers/imageHelper";
+import { declaredPictureBleed, getEffectiveBleedMode, getExpectedBleedWidth, getHasBuiltInBleed, isBuiltInBackId, keepsClearAreas, preparedGeometryKey, preparedReadingIsCurrent, type GlobalSettings } from "../helpers/imageSpecs";
+import { keepAutomaticReading } from "../helpers/automaticBleed";
+import { earlierPreparationStands, preparedBeforeCardKey } from "../helpers/earlierPreparation";
+import { EDGE_RULES, hasEarlierEdges } from "../helpers/pictureEdges";
+import { getLoadableImageUrl } from "../helpers/imageHelper";
+import { isServerAvailable, recheckServer, useServerStatusStore } from "../store/serverStatus";
+import { relayUrlNow } from "../games/availability";
 import { darkenModeToInt } from "../components/CardCanvas/types";
-import { emergencyCleanup } from "../helpers/cacheUtils";
+import { dropPreRenderedEffects, emergencyCleanup } from "../helpers/cacheUtils";
 import { debugLog } from "@/helpers/debug";
+import { projectPreparedDpi } from "@/helpers/pdf/resolution";
+import { expectedRenderKey, preparedRenderKey, resolveBleedFill, type ResolvedBleedFill } from "@/helpers/bleedFill";
 
-/** Creates a GlobalSettings object from the current store state */
+/** Pause before a picture rejected by a full queue is queued again */
+const FULL_QUEUE_PAUSE_MS = 1_000;
+
+function currentFill(card: CardOption): ResolvedBleedFill {
+  const s = useSettingsStore.getState();
+  return resolveBleedFill(card, { bleedFill: s.bleedFill, bleedSolidMode: s.bleedSolidMode, bleedSolidColor: s.bleedSolidColor });
+}
+
 function getGlobalSettings(bleedWidth: number): GlobalSettings {
   const state = useSettingsStore.getState();
   return {
@@ -27,10 +44,16 @@ function getGlobalSettings(bleedWidth: number): GlobalSettings {
 }
 
 /**
- * Gets the image or cardback record for a card.
- * First checks the ephemeral `db.images` cache where processed blobs are stored.
- * If not found and it's a cardback, falls back to `db.cardbacks` to get the original data.
+ * The address the worker is given for a stored picture: the stored web address, which identifies the source,
+ * or the loadable address of anything else (e.g. a bare MPC file id). Undefined when it cannot be loaded here.
  */
+async function pictureForWorker(stored: string): Promise<string | undefined> {
+  const loadable = await getLoadableImageUrl(stored);
+  if (!loadable) return undefined;
+  return /^https?:\/\//i.test(stored) ? stored : loadable;
+}
+
+/** Prefers `db.images`, where processed blobs are stored; falls back to `db.cardbacks` for cardbacks. */
 async function getImageOrCardback(imageId: string, source?: ImageSource): Promise<Image | Cardback | undefined> {
   const image = await db.images.get(imageId);
   if (image && (image.originalBlob || image.displayBlob)) {
@@ -39,25 +62,20 @@ async function getImageOrCardback(imageId: string, source?: ImageSource): Promis
   if (source === ImageSource.Cardback || imageId.startsWith('cardback_')) {
     const cb = await db.cardbacks.get(imageId);
     if (cb) {
-        // Return a hybrid if we had an image record but missing blobs
+        // The image record may exist without its blobs
         return image ? { ...cb, ...image } as typeof image : cb;
     }
   }
   return image;
 }
 
-/**
- * Updates the image record for a card.
- * We ONLY write processed data to `db.images`, preserving `db.cardbacks` as a pristine library
- * of unedited original images and metadata.
- */
+/** Writes only to `db.images`: `db.cardbacks` keeps the unprocessed originals. */
 async function updateImageOrCardback(card: CardOption, imageId: string, updates: Partial<Image | Cardback>): Promise<void> {
   const existing = await db.images.get(imageId);
   if (existing) {
     const merged = { ...existing, ...updates };
     await db.images.put(merged);
   } else {
-    // Create new record with the updates
     let originalData: Partial<Cardback> = {};
     if (card.source === ImageSource.Cardback || imageId.startsWith('cardback_')) {
        const cb = await db.cardbacks.get(imageId);
@@ -78,28 +96,8 @@ async function updateImageOrCardback(card: CardOption, imageId: string, updates:
       refCount: 1,
       source: card.source,
       ...originalData,
-      ...updates, // This ensures updates (like displayBlob) override anything from originalData
+      ...updates,
     } as Image);
-  }
-}
-
-/**
- * Persists the detected bleed status to the card record if the current setting is undefined (Auto).
- * This converts the "Auto" state to an "Explicit" state in the database.
- */
-async function persistDetectedBleed(card: CardOption, detectedHasBuiltInBleed: boolean | undefined): Promise<void> {
-  if (card.hasBuiltInBleed === undefined && detectedHasBuiltInBleed !== undefined) {
-    try {
-      await db.cards.update(card.uuid, { hasBuiltInBleed: detectedHasBuiltInBleed });
-      if (card.imageId && card.isUserUpload) {
-        const userImage = await db.user_images.get(card.imageId);
-        if (userImage && userImage.hasBuiltInBleed === undefined) {
-          await db.user_images.update(card.imageId, { hasBuiltInBleed: detectedHasBuiltInBleed });
-        }
-      }
-    } catch (err) {
-      console.warn("[persistDetectedBleed] Failed to persist detected bleed setting:", err);
-    }
   }
 }
 
@@ -112,31 +110,32 @@ export function useImageProcessing({
   bleedEdgeWidth: number;
   imageProcessor: ImageProcessor;
 }) {
-  const dpi = useSettingsStore((state) => state.dpi);
+  // Capped at PREPARED_EXPORT_MAX_DPI; exports at higher resolutions render each card from its source
+  const dpi = useSettingsStore((state) => projectPreparedDpi(state));
   const darkenMode = useSettingsStore((state) => state.darkenMode);
-  // Source-type bleed settings (withBleedMode, noBleedMode, etc.) are read
-  // directly from useSettingsStore.getState() in usage to avoid stale closures
+  // Bleed settings are read with useSettingsStore.getState() at the time of use, to avoid stale closures
 
-  // Key by imageId for deduplication - multiple cards can share same image
+  // Keyed by imageId: several cards can share an image
   const [imageLoadingMap, setImageLoadingMap] = useState<
     Record<string, "idle" | "loading" | "error">
   >({});
   const inFlight = useRef<Record<string, Promise<boolean>>>({});
-  // Track images that have been successfully processed in this session
-  // to avoid repeated processing attempts
+  // Processed successfully in this session
   const processedImageIds = useRef<Set<string>>(new Set());
+  // Pictures with outdated edges whose source could not be loaded in this session: kept as they are, not retried on every change
+  const keptWithEarlierEdges = useRef<Set<string>>(new Set());
 
   const hydrated = useSettingsStore((state) => state.hasHydrated);
 
-  // Clear caches when project changes (images are cleared on switch)
   const currentProjectId = useProjectStore((state) => state.currentProjectId);
   const prevProjectIdRef = useRef(currentProjectId);
   useEffect(() => {
     if (prevProjectIdRef.current !== currentProjectId) {
-      // Project changed - clear the processed images cache
       processedImageIds.current.clear();
+      keptWithEarlierEdges.current.clear();
       setImageLoadingMap({});
       inFlight.current = {};
+      usePictureFailures.getState().clear();
       prevProjectIdRef.current = currentProjectId;
     }
   }, [currentProjectId]);
@@ -151,7 +150,7 @@ export function useImageProcessing({
       return URL.createObjectURL(imageRecord.originalBlob);
     }
     if (imageRecord?.sourceUrl) {
-      // Self-heal corrupted image records from previous bug where sourceUrl was incorrectly set to the image hash
+      // Repairs records whose sourceUrl holds the image hash instead of an address
       if (/^[a-f0-9]{64}(-[a-z]+)?$/i.test(imageRecord.sourceUrl)) {
         console.warn(`[useImageProcessing] Found corrupted image record for ${card.imageId} with a hash as sourceUrl. Attempting to repair from user_images.`);
         const userImage = await db.user_images.get(imageRecord.sourceUrl);
@@ -164,29 +163,28 @@ export function useImageProcessing({
           return URL.createObjectURL(userImage.data);
         }
       }
-      return toProxied(imageRecord.sourceUrl);
+      return pictureForWorker(imageRecord.sourceUrl);
     }
 
-    // No image record exists - try to regenerate from imageId/source
-    // This handles the case after project switch when images cache was cleared
+    // No record, e.g. after a project switch cleared the cache: rebuild it from imageId and source
     const imageId = card.imageId;
 
-    // Skip cardbacks - they're in a separate table and have their own logic
     if (card.source === ImageSource.Cardback || card.imageId?.startsWith('cardback_')) return undefined;
 
-    // Regeneration logic based on explicit source
-    if (card.source === ImageSource.Scryfall) {
-      // Scryfall images use URLs as imageId
+    // The picture's real source, since older cards may name the wrong catalogue
+    const source = sourceOfCard(card);
+    if (pictureGroupOf(source) === "catalogue") {
+      // Catalogue pictures use their address as imageId
       await db.images.put({
         id: imageId,
         sourceUrl: imageId,
         refCount: 1,
-        source: ImageSource.Scryfall,
+        source,
       });
-      return toProxied(imageId);
+      return pictureForWorker(imageId);
     }
 
-    if (card.source === ImageSource.MPC) {
+    if (source === ImageSource.MPC) {
       const { extractMpcIdentifierFromImageId, getMpcAutofillImageUrl } = await import('../helpers/mpcAutofillApi');
       const mpcIdentifier = extractMpcIdentifierFromImageId(imageId);
       if (mpcIdentifier) {
@@ -197,11 +195,11 @@ export function useImageProcessing({
           refCount: 1,
           source: ImageSource.MPC,
         });
-        return toProxied(mpcUrl);
+        return pictureForWorker(mpcUrl);
       }
     }
 
-    if (card.source === ImageSource.UploadLibrary || !card.source) {
+    if (source === ImageSource.UploadLibrary || !source) {
       const userImage = await db.user_images.get(imageId);
       if (userImage?.data) {
         await db.images.put({
@@ -214,33 +212,30 @@ export function useImageProcessing({
       }
     }
 
-    // Fallback: Check if it looks like a URL anyway (for robustness during development/testing)
     if (imageId.startsWith('http://') || imageId.startsWith('https://')) {
       await db.images.put({
         id: imageId,
         sourceUrl: imageId,
         refCount: 1,
-        source: ImageSource.Scryfall,
+        source: ownerOfPicture(imageId)?.source ?? ImageSource.Scryfall,
       });
-      return toProxied(imageId);
+      return pictureForWorker(imageId);
     }
 
-    // Can't determine source - truly unknown image
     return undefined;
   }
 
-  /* Shared internal processing function to handle the Prepare -> Process -> Save loop
-   * Handles deduplication via inFlight, smart DB cache checking, and state updates.
-   */
+  /** Prepares, processes and saves one picture, deduplicated by imageId. */
   const processCardInternal = useCallback(async (
     card: CardOption,
     options: {
       priority?: Priority;
       settingsOverride?: GlobalSettings;
       bypassSessionCache?: boolean;
+      askAgain?: boolean;
     } = {}
   ): Promise<boolean> => {
-    const { priority = Priority.LOW, settingsOverride, bypassSessionCache = false } = options;
+    const { priority = Priority.LOW, settingsOverride, bypassSessionCache = false, askAgain } = options;
     const { imageId } = card;
 
     if (!imageId) {
@@ -249,7 +244,7 @@ export function useImageProcessing({
     }
 
     if (imageId === 'cardback_builtin_blank') {
-      markCardProcessed(card.uuid, false);
+      markCardProcessed(card.uuid, false, imageId);
       processedImageIds.current.add(imageId);
       const existing = await db.cardbacks.get(imageId);
       if (!existing) {
@@ -267,46 +262,50 @@ export function useImageProcessing({
       return false;
     }
 
-    // Session Cache Check (unless bypassed)
-    // Fast path: skip if this image was already processed successfully THIS session
+    // The render key does not include the version of the edge rules
+    const hasEdgesOfNow = async (image: Image | Cardback) => keptWithEarlierEdges.current.has(imageId) || !(await hasEarlierEdges(image));
+
     if (!bypassSessionCache && processedImageIds.current.has(imageId)) {
       const cachedImage = await getImageOrCardback(imageId, card.source);
-      const settingsInvalidated = cachedImage?.generatedHasBuiltInBleed === undefined;
+      // The key does not cover an automatic card's bleed reading, nor pictures prepared before card sizes were recorded
+      const settingsInvalidated = cachedImage?.generatedHasBuiltInBleed === undefined ||
+        preparedRenderKey(cachedImage) !== expectedRenderKey(card, useSettingsStore.getState(), cachedImage) ||
+        !preparedReadingIsCurrent(card, useSettingsStore.getState(), cachedImage) ||
+        !earlierPreparationStands(card, useSettingsStore.getState(), cachedImage) ||
+        !(await hasEdgesOfNow(cachedImage));
       if (!settingsInvalidated) {
-        markCardProcessed(card.uuid, true);
+        markCardProcessed(card.uuid, true, imageId);
         return true;
       }
       processedImageIds.current.delete(imageId);
     }
 
-    // In-Flight Deduplication
     const existingRequest = inFlight.current[imageId];
     if (existingRequest) {
       if (priority === Priority.HIGH) {
         imageProcessor.promoteToHighPriority(imageId);
       }
-      return existingRequest.then((wasCacheHit) => {
-        markCardProcessed(card.uuid, wasCacheHit);
-        return wasCacheHit;
-      }, (e: unknown) => {
-        markCardFailed(card.uuid);
-        throw e;
-      });
+      // The outcome is counted once for all cards with this picture
+      return existingRequest;
     }
 
     const p = (async (): Promise<boolean> => {
       try {
         const currentImage = await getImageOrCardback(imageId, card.source);
 
-        // Use override settings (for reprocessing) or current global settings
         const settings = settingsOverride || getGlobalSettings(bleedEdgeWidth);
 
         const effectiveBleedMode = getEffectiveBleedMode(card, settings);
-        const effectiveExistingBleedMm = getEffectiveExistingBleedMm(card, settings, currentImage);
+        // The worker and the cache checks below must read the declared bleed the same way
+        const declared = declaredPictureBleed(card, settings, currentImage);
+        const effectiveExistingBleedMm = declared.existingBleedMm;
         const expectedBleedWidth = getExpectedBleedWidth(card, settings.bleedEdgeWidth, settings);
         const effectiveBleedWidth = expectedBleedWidth;
+        const fill = currentFill(card);
+        // Read once, so the check, the worker and the record use the same settings
+        const project = useSettingsStore.getState();
+        const resample = project.resampleFilter;
 
-        // Smart Cache Check (DB-level)
         const hasBuiltInBleed = getHasBuiltInBleed(card);
         if (card.source === ImageSource.Cardback) {
           console.log(`[useImageProcessing] Cardback Check: id=${imageId}, expectedBleed=${expectedBleedWidth}, effectiveMode=${effectiveBleedMode}, hasBuiltIn=${hasBuiltInBleed}`);
@@ -316,42 +315,68 @@ export function useImageProcessing({
           currentImage?.displayBlob &&
           currentImage?.displayBlobDarkened &&
           currentImage.exportBleedWidth === expectedBleedWidth &&
-          currentImage.exportDpi === dpi && // Check if export DPI matches current setting
-          (card.hasBuiltInBleed === undefined
-            ? currentImage.generatedHasBuiltInBleed !== undefined
-            : currentImage.generatedHasBuiltInBleed === card.hasBuiltInBleed) &&
-          currentImage.generatedBleedMode === effectiveBleedMode
+          currentImage.exportDpi === dpi &&
+          // Automatic card: the current reading must match. Declared card: its flag. Not read yet: any reading.
+          (declared.automatic
+            ? currentImage.generatedHasBuiltInBleed !== undefined && preparedReadingIsCurrent(card, project, currentImage)
+            : card.hasBuiltInBleed === undefined
+              ? currentImage.generatedHasBuiltInBleed !== undefined
+              : currentImage.generatedHasBuiltInBleed === card.hasBuiltInBleed) &&
+          currentImage.generatedBleedMode === effectiveBleedMode &&
+          preparedRenderKey(currentImage) === expectedRenderKey(card, project, currentImage) &&
+          // Prepared before card sizes were recorded: valid only if the placement is unchanged
+          earlierPreparationStands(card, project, currentImage) &&
+          await hasEdgesOfNow(currentImage)
         ) {
           if (card.source === ImageSource.Cardback) console.log(`[useImageProcessing] Cardback CACHE HIT: Skipping. exportBleedWidth=${currentImage.exportBleedWidth}, generatedHasBuiltIn=${currentImage.generatedHasBuiltInBleed}, generatedBleedMode=${currentImage.generatedBleedMode}`);
           debugLog('[DEBUG processCardInternal] DB CACHE HIT - skipping processing');
           processedImageIds.current.add(imageId);
-          markCardProcessed(card.uuid, true);
+          markCardProcessed(card.uuid, true, imageId);
           return true;
         } else if (card.source === ImageSource.Cardback) {
           console.log(`[useImageProcessing] Cardback CACHE MISS: currentImage exists? ${!!currentImage}, hasDisplayBlob? ${!!currentImage?.displayBlob}, exportBleed=${currentImage?.exportBleedWidth} vs expected=${expectedBleedWidth}, dpi=${currentImage?.exportDpi} vs ${dpi}, genBuiltInBleed=${currentImage?.generatedHasBuiltInBleed} vs ${card.hasBuiltInBleed}, genBleedMode=${currentImage?.generatedBleedMode} vs ${effectiveBleedMode}`);
         }
 
+        // Reported as missing only when the card has no earlier picture to show
+        const noteFailed = () => {
+          keptWithEarlierEdges.current.add(imageId);
+          if (!currentImage?.displayBlob) usePictureFailures.getState().noteFailed(imageId);
+        };
+
         const src = await getOriginalSrcForCard(card);
         if (!src) {
+          noteFailed();
           setImageLoadingMap((m) => ({ ...m, [imageId]: "error" }));
-          markCardFailed(card.uuid);
+          markCardFailed(card.uuid, imageId);
           return false;
         }
         setImageLoadingMap((m) => ({ ...m, [imageId]: "loading" }));
 
-        let result: Awaited<ReturnType<typeof imageProcessor.process>> | undefined;
+        // Kept so a failed save can be retried with the same data
+        let saveResult: (() => Promise<boolean>) | undefined;
         try {
-          result = await imageProcessor.process({
+          const result = await imageProcessor.process({
             uuid: card.uuid,
             url: src,
             bleedEdgeWidth: effectiveBleedWidth,
             unit,
             apiBase: API_BASE,
-            hasBuiltInBleed: getHasBuiltInBleed(card, currentImage),
+            serverAvailable: isServerAvailable(),
+            relayUrl: relayUrlNow(),
+            askAgain,
+            hasBuiltInBleed: declared.declared,
             bleedMode: effectiveBleedMode,
             existingBleedMm: effectiveExistingBleedMm,
             dpi,
             darkenMode: darkenModeToInt(darkenMode),
+            fill: { type: fill.type, color: fill.color },
+            resample,
+            cardWidthMm: project.cardWidthMm,
+            cardHeightMm: project.cardHeightMm,
+            cardCornerRadiusMm: project.cardCornerRadiusMm,
+            // Built-in backs always fill the card
+            pictureFit: isBuiltInBackId(imageId) ? "fill" : project.pictureFit,
+            isPersons: keepsClearAreas(card, project),
           }, priority);
 
           if ("displayBlob" in result) {
@@ -362,79 +387,72 @@ export function useImageProcessing({
               baseDisplayBlob, baseExportBlob, imageCacheHit, darknessFactor,
             } = result;
 
-            // Never overwrite exportDpi for cardbacks as it tracks their original metadata DPI
+            // A cardback's exportDpi is the DPI from its original metadata
             const isCardback = card.source === ImageSource.Cardback;
 
-            await updateImageOrCardback(card, imageId, {
-              displayBlob, displayDpi, displayBleedWidth, exportBlob, 
-              ...(isCardback ? {} : { exportDpi }), 
+            const updates: Partial<Image> = {
+              displayBlob, displayDpi, displayBleedWidth, exportBlob,
+              ...(isCardback ? {} : { exportDpi }),
               exportBleedWidth,
               displayBlobDarkenAll, exportBlobDarkenAll, displayBlobContrastEdges, exportBlobContrastEdges,
               displayBlobContrastFull, exportBlobContrastFull, displayBlobDarkened, exportBlobDarkened,
               baseDisplayBlob, baseExportBlob, darknessFactor,
               generatedHasBuiltInBleed: result.detectedHasBuiltInBleed ?? card.hasBuiltInBleed ?? false,
               generatedBleedMode: effectiveBleedMode,
-            });
+              generatedBleedFill: fill.key,
+              generatedResample: resample,
+              generatedEdges: EDGE_RULES,
+              sourceWidth: result.sourceWidth,
+              sourceHeight: result.sourceHeight,
+            };
+            // Computed from `updates`, which holds the values the next check will read
+            updates.generatedCardKey = preparedGeometryKey(card, project, updates);
 
-            await persistDetectedBleed(card, result.detectedHasBuiltInBleed);
+            saveResult = async () => {
+              await updateImageOrCardback(card, imageId, updates);
+              // Effects pre-rendered from an outdated picture share the cache key, so they are dropped and rendered again on demand
+              if (preparedBeforeCardKey(currentImage) || (currentImage?.displayBlob && currentImage.generatedEdges !== EDGE_RULES)) await dropPreRenderedEffects(imageId);
+              await keepAutomaticReading(card, result.detectedHasBuiltInBleed);
 
-            processedImageIds.current.add(imageId);
-            useLoadingStore.getState().incrementImageVersionDebounced();
-            markCardProcessed(card.uuid, !!imageCacheHit);
-            setImageLoadingMap((m) => ({ ...m, [imageId]: "idle" }));
-            return !!imageCacheHit;
+              processedImageIds.current.add(imageId);
+              usePictureFailures.getState().noteLoaded(imageId);
+              useLoadingStore.getState().incrementImageVersionDebounced();
+              markCardProcessed(card.uuid, !!imageCacheHit, imageId);
+              setImageLoadingMap((m) => ({ ...m, [imageId]: "idle" }));
+              return !!imageCacheHit;
+            };
+            return await saveResult();
           } else {
             throw new Error(result.error);
           }
         } catch (e: unknown) {
-          // Retry on QuotaExceeded
           if (e instanceof Error && (e.name === "QuotaExceededError" || e.message.includes("QuotaExceededError"))) {
             console.warn("[processCardInternal] QuotaExceededError - triggering emergency cleanup");
             const cleaned = await emergencyCleanup();
-            if (cleaned) {
+            if (cleaned && saveResult) {
               debugLog("[processCardInternal] Cleanup successful, retrying save...");
               try {
-                if (result && "displayBlob" in result) {
-                  // Retry update
-                  await updateImageOrCardback(card, imageId, {
-                    displayBlob: result.displayBlob,
-                    displayDpi: result.displayDpi,
-                    displayBleedWidth: result.displayBleedWidth,
-                    exportBlob: result.exportBlob,
-                    ...(isCardback ? {} : { exportDpi: result.exportDpi }),
-                    exportBleedWidth: result.exportBleedWidth,
-                    displayBlobDarkenAll: result.displayBlobDarkenAll,
-                    exportBlobDarkenAll: result.exportBlobDarkenAll,
-                    displayBlobContrastEdges: result.displayBlobContrastEdges,
-                    exportBlobContrastEdges: result.exportBlobContrastEdges,
-                    displayBlobContrastFull: result.displayBlobContrastFull,
-                    exportBlobContrastFull: result.exportBlobContrastFull,
-                    displayBlobDarkened: result.displayBlobDarkened,
-                    exportBlobDarkened: result.exportBlobDarkened,
-                    baseDisplayBlob: result.baseDisplayBlob,
-                    baseExportBlob: result.baseExportBlob,
-                    generatedHasBuiltInBleed: hasBuiltInBleed,
-                    generatedBleedMode: effectiveBleedMode,
-                  });
-                  await persistDetectedBleed(card, result.detectedHasBuiltInBleed);
-                  processedImageIds.current.add(imageId);
-                  useLoadingStore.getState().incrementImageVersionDebounced();
-                  markCardProcessed(card.uuid, !!result.imageCacheHit);
-                  setImageLoadingMap((m) => ({ ...m, [imageId]: "idle" }));
-                  return !!result.imageCacheHit;
-                }
+                return await saveResult();
               } catch (retryError) {
                 console.error("[processCardInternal] Retry failed after cleanup", retryError);
               }
             }
           }
 
+          if (e instanceof Error && e.message === QUEUE_FULL) {
+            // Not a failure: retry later if the same project is still open
+            setTimeout(() => {
+              if (!card.projectId || useProjectStore.getState().currentProjectId === card.projectId) void processLatest.current(card, { priority, askAgain });
+            }, FULL_QUEUE_PAUSE_MS);
+            return false;
+          }
           const isExpectedError = e instanceof Error && (e.message === "Cancelled" || e.message === "Promoted to high priority");
           if (!isExpectedError) {
             console.error("processCardInternal error for", card.name, e);
+            noteFailed();
           }
           setImageLoadingMap((m) => ({ ...m, [imageId]: isExpectedError ? "idle" : "error" }));
-          markCardFailed(card.uuid);
+          markCardFailed(card.uuid, imageId);
           return false;
         } finally {
           if (src.startsWith("blob:")) URL.revokeObjectURL(src);
@@ -449,9 +467,38 @@ export function useImageProcessing({
     p.finally(() => { delete inFlight.current[imageId]; });
     return p.then(() => true);
   }, [bleedEdgeWidth, unit, dpi, imageProcessor, hydrated, darkenMode]);
+  // For callbacks that run after the settings have changed
+  const processLatest = useRef(processCardInternal);
+  useEffect(() => { processLatest.current = processCardInternal; }, [processCardInternal]);
+
+  // Failed pictures are retried on request, and when the connection or the server comes back
+  useEffect(() => {
+    const askFor = async (imageIds: readonly string[], askAgain: boolean) => {
+      if (imageIds.length === 0) return;
+      // Some pictures need the server, which may have come up since startup
+      await recheckServer();
+      const cards = currentProjectId ? await db.cards.where('projectId').equals(currentProjectId).toArray() : [];
+      for (const imageId of imageIds) {
+        const card = cards.find((one) => one.imageId === imageId);
+        if (card) void processLatest.current(card, { priority: Priority.HIGH, askAgain });
+      }
+    };
+    const whenOnline = () => { void askFor([...usePictureFailures.getState().failed], false); };
+    window.addEventListener('online', whenOnline);
+    const stop = usePictureFailures.subscribe((state, before) => {
+      if (state.askedAgain && state.askedAgain !== before.askedAgain) void askFor(state.askedAgain.imageIds, true);
+    });
+    const stopServer = useServerStatusStore.subscribe((state, before) => {
+      if (state.status === "available" && before.status === "unavailable") whenOnline();
+    });
+    return () => {
+      window.removeEventListener('online', whenOnline);
+      stop();
+      stopServer();
+    };
+  }, [currentProjectId]);
 
   const ensureProcessed = useCallback(async (card: CardOption, priority: Priority = Priority.LOW): Promise<void> => {
-    // Normal processing uses standard settings and checks session cache
     await processCardInternal(card, { priority, bypassSessionCache: false });
   }, [processCardInternal]);
 
@@ -460,9 +507,9 @@ export function useImageProcessing({
 
     const promises = cards.map(card =>
       processCardInternal(card, {
-        priority: Priority.HIGH, // Reprocess is user-initiated, implies priority
+        priority: Priority.HIGH,
         settingsOverride,
-        bypassSessionCache: true // Explicit reprocess should bypass "already done this session" check
+        bypassSessionCache: true
       })
     );
 
@@ -475,7 +522,6 @@ export function useImageProcessing({
     setImageLoadingMap({});
   }, [imageProcessor]);
 
-  // Helper to look up loading state by imageId (for consumers)
   const getLoadingState = useCallback((imageId: string | undefined): "idle" | "loading" | "error" => {
     return imageId ? imageLoadingMap[imageId] ?? "idle" : "idle";
   }, [imageLoadingMap]);

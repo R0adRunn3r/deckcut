@@ -1,15 +1,18 @@
 import { Star, Trash2, Pencil, Cloud } from 'lucide-react';
 import { CardImageSvg } from '../common/CardImageSvg';
-import { CONSTANTS } from "@/constants/commonConstants";
+import { cardAspectRatioCss, useCardSize } from "@/hooks/useCardSize";
+import { BUILT_IN_BLEED_MM, cornerRadiusCss } from "@/helpers/cardSize";
 import type { CardbackSource } from '../../../../shared/types';
 import logoSvg from "@/assets/logo.svg";
+import { sourceInfo } from "@/games/descriptions";
+import { tileFocusClass } from "@/hooks/useRovingTiles";
 
 export interface CardbackTileProps {
     id: string;
     name: string;
     imageUrl: string;
-    source: string; // The display name for the source
-    origin: CardbackSource; // The actual origin system ('builtin' | 'uploaded' | 'mpc')
+    source: string; // display name
+    origin: CardbackSource;
     isSelected: boolean;
     isDefault: boolean;
     isDeleting: boolean;
@@ -63,29 +66,24 @@ export function CardbackTile({
 }: CardbackTileProps) {
     const isBlank = id === 'cardback_builtin_blank';
     const isBuiltin = origin === 'builtin';
-    // MPC source can be 'mpc' or the contributor name from MPC Autofill
-    const isMpc = origin === 'mpc';
-    const canEdit = origin === 'uploaded'; // Only uploaded can be renamed
-    const canDelete = origin === 'uploaded'; // Only uploaded can be deleted
+    // For a back from a picture source, the origin is the source's id
+    const communitySource = sourceInfo(origin)?.source;
+    const isMpc = !!communitySource;
+    const canEdit = origin === 'uploaded';
+    const canDelete = origin === 'uploaded';
 
-    // Origin for label display (e.g. 'Proxxied', 'My Uploads', or MPC contributor name)
-    const originLabel = origin === 'builtin' ? 'Proxxied' : (origin === 'uploaded' ? 'My Uploads' : source);
+    const originLabel = origin === 'builtin' ? 'Deckcut' : (origin === 'uploaded' ? 'My Uploads' : source);
 
-    // If it's an MPC card, always enforce the MPC standard bleed sizing, 
-    // even if displayBleedWidth says something else temporarily, to prevent jumping.
-    const effectiveBleedAmount = isMpc ? 3.175 : (displayBleedWidth !== undefined
+    // These backs always have the standard built-in bleed: displayBleedWidth can briefly differ, and the tile would jump
+    const effectiveBleedAmount = isMpc ? BUILT_IN_BLEED_MM : (displayBleedWidth !== undefined
         ? displayBleedWidth
-        : (hasBuiltInBleed ? 3.175 : 0));
+        : (hasBuiltInBleed ? BUILT_IN_BLEED_MM : 0));
 
-    // Calculate dimensions exactly matching how CardArtContent maps source widths
-    let sourceWidthMm = 63 + (effectiveBleedAmount * 2);
-    let sourceHeightMm = 88 + (effectiveBleedAmount * 2);
-
-    // Only MPC downloaded cards use the strict 69.35 ratio, Proxxied uses mathematical bleed expansion
-    if (isMpc) {
-        sourceWidthMm = 69.35;
-        sourceHeightMm = 94.35;
-    }
+    // The tile shows the card at its trimmed size; the bleed extends beyond it on each side
+    const tile = useCardSize();
+    const tileRadius = cornerRadiusCss(tile);
+    const sourceWidthMm = tile.widthMm + (effectiveBleedAmount * 2);
+    const sourceHeightMm = tile.heightMm + (effectiveBleedAmount * 2);
 
     const bleedConfig = effectiveBleedAmount > 0 ? {
         amountMm: effectiveBleedAmount,
@@ -97,19 +95,24 @@ export function CardbackTile({
 
     return (
         <div
-            className="relative cursor-pointer group w-full h-full flex flex-col"
+            className={`relative cursor-pointer group w-full h-full flex flex-col ${tileFocusClass}`}
             data-testid={`cardback-tile-${id}`}
+            data-tile=""
+            role="button"
+            tabIndex={-1}
+            aria-pressed={isSelected}
+            aria-label={name}
             onClick={onSelect}
         >
             <div
                 className="relative flex-1 w-full overflow-hidden"
                 style={{
-                    aspectRatio: '63 / 88',
-                    borderRadius: CONSTANTS.CORNER_RADIUS_CSS,
+                    aspectRatio: cardAspectRatioCss(tile),
+                    borderRadius: tileRadius,
                     ...(isSelected ? { outline: `${outlineWidth}px solid rgb(34 197 94)` } : {})
                 }}
             >
-                <div className="relative w-full h-full overflow-hidden" style={{ borderRadius: CONSTANTS.CORNER_RADIUS_CSS }}>
+                <div className="relative w-full h-full overflow-hidden" style={{ borderRadius: tileRadius }}>
                     {isBlank ? (
                         <>
                             <div
@@ -117,7 +120,7 @@ export function CardbackTile({
                             >
                                 <span className="text-gray-400 dark:text-gray-500 text-xs font-medium italic">No Back</span>
                             </div>
-                            <div className="absolute inset-0 pointer-events-none" style={{ borderRadius: CONSTANTS.CORNER_RADIUS_CSS, boxShadow: 'inset 0 0 10px rgba(0,0,0,0.1), inset 0 0 0 1px rgba(0,0,0,0.05)' }} />
+                            <div className="absolute inset-0 pointer-events-none" style={{ borderRadius: tileRadius, boxShadow: 'inset 0 0 10px rgba(0,0,0,0.1), inset 0 0 0 1px rgba(0,0,0,0.05)' }} />
                         </>
                     ) : (
                         <CardImageSvg
@@ -126,10 +129,11 @@ export function CardbackTile({
                             bleed={bleedConfig}
                             rounded={true}
                             lazy={true}
+                            fills={id.startsWith('cardback_builtin_')}
+                            checkBleed={!id.startsWith('cardback_builtin_')}
                         />
                     )}
 
-                    {/* DPI Badge - Top Right */}
                     {dpi && dpi !== Infinity && (
                         <div
                             className={`absolute top-2 right-2 text-white text-xs px-2 py-1 rounded transition-all z-30 cursor-pointer hover:scale-105 active:scale-95 ${activeMinDpi > 0 && dpi >= activeMinDpi
@@ -145,7 +149,6 @@ export function CardbackTile({
                             {dpi} DPI
                         </div>
                     )}
-                    {/* Bottom overlay: name always visible, source/tags on hover */}
                     <div className="absolute bottom-0 left-0 right-0 bg-linear-to-t from-black/80 to-transparent p-2 z-30">
                         <div className="transition-opacity opacity-0 group-hover:opacity-100">
                             <div
@@ -185,7 +188,10 @@ export function CardbackTile({
                                     onBlur={onSaveEdit}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter') onSaveEdit();
-                                        if (e.key === 'Escape') onCancelEdit();
+                                        if (e.key === 'Escape') {
+                                            e.stopPropagation(); // the modal stays open
+                                            onCancelEdit();
+                                        }
                                     }}
                                 />
                             </div>
@@ -197,8 +203,11 @@ export function CardbackTile({
                     </div>
                 </div>
 
-                <div className={`absolute right-2 top-9 flex flex-col gap-1 z-10 transition-opacity ${isDefault ? '' : 'opacity-0 group-hover:opacity-100'}`}>
+                <div className={`absolute right-2 top-9 flex flex-col gap-1 z-10 transition-opacity ${isDefault ? '' : 'opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100'}`}>
                     <button
+                        type="button"
+                        tabIndex={-1}
+                        data-tile-control=""
                         onClick={(e) => {
                             e.stopPropagation();
                             onSetAsDefault();
@@ -213,9 +222,9 @@ export function CardbackTile({
                     {isBuiltin && (
                         <div
                             className={`w-6 h-6 flex items-center justify-center rounded-sm bg-white/80 transition-opacity`}
-                            title="Proxxied"
+                            title="Deckcut"
                         >
-                            <img src={logoSvg} alt="Proxxied" className="w-3.5 h-3.5" />
+                            <img src={logoSvg} alt="Deckcut" className="w-3.5 h-3.5" />
                         </div>
                     )}
                     {!isBuiltin && (
@@ -223,13 +232,16 @@ export function CardbackTile({
                             {isMpc && (
                                 <div
                                     className={`w-6 h-6 flex items-center justify-center rounded-sm bg-white/80 transition-opacity`}
-                                    title="MPC Autofill"
+                                    title={communitySource?.name}
                                 >
                                     <Cloud className="w-3.5 h-3.5 text-blue-500" />
                                 </div>
                             )}
                             {canEdit && (
                                 <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    data-tile-control=""
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onStartEdit();
@@ -242,6 +254,9 @@ export function CardbackTile({
                             )}
                             {canDelete && (
                                 <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    data-tile-control=""
                                     disabled={isDeleting}
                                     onClick={(e) => {
                                         e.stopPropagation();

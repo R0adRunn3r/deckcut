@@ -1,8 +1,3 @@
-
-import {
-  getMpcAutofillImageUrl,
-  extractMpcIdentifierFromImageId,
-} from "@/helpers/mpcAutofillApi";
 import { ArtworkBleedSettings } from "../CardEditorModal/ArtworkBleedSettings";
 import { ResponsiveModal } from "../common";
 import type { ArtSource } from "../common/ArtSourceToggle";
@@ -12,6 +7,7 @@ import { useArtworkModalStore } from "@/store/artworkModal";
 import { db } from "@/db";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { useSettingsStore } from "@/store/settings";
+import { useServerStatusStore } from "@/store/serverStatus";
 
 import { useSelectionStore } from "@/store/selection";
 import { useZoomShortcuts } from "@/hooks/useZoomShortcuts";
@@ -27,12 +23,21 @@ import {
   ArtworkModalTabBars,
 } from "./ArtworkModalHeader";
 
-import { useArtworkSearch } from "./hooks/useArtworkSearch";
+import { gameModule, hasCatalogue } from "@/games/registry";
+import { ownerOfPicture } from "@/games/descriptions";
+import { CATALOGUE_TAB, SECOND_TAB, artTabOf } from "@/games/artTabs";
+import { gameOfCard, projectGameOf } from "@/games/legacy";
+import { ImageSource } from "@/types";
+import { artTabInUse } from "@/games/pictureSource";
+import { useArtworkSearch, type ArtPreview } from "./hooks/useArtworkSearch";
+import type { Choice } from "./choiceOrder";
 import { useCardbackManagement } from "./hooks/useCardbackManagement";
 import { useArtworkDisplayMetadata } from "./hooks/useArtworkDisplayMetadata";
 
 export function ArtworkModal() {
   const [applyToAll, setApplyToAll] = useState(false);
+  // Whether the other cards that await the same choice get it too
+  const [withOthersWaiting, setWithOthersWaiting] = useState(true);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [selectedFace, setSelectedFace] = useState<"front" | "back">(
     () => useArtworkModalStore.getState().initialFace,
@@ -40,13 +45,15 @@ export function ArtworkModal() {
   const [activeTab, setActiveTab] = useState<"artwork" | "settings">(
     () => useArtworkModalStore.getState().initialTab,
   );
-  const [artSource, setArtSource] = useState<ArtSource>("scryfall");
+  const [artSource, setArtSource] = useState<ArtSource>(CATALOGUE_TAB);
   const [mpcFiltersCollapsed, setMpcFiltersCollapsed] = useState(true);
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedName, setEditedName] = useState("");
+  // Shown as chosen while the choice is being applied
   const [selectedArtState, setSelectedArtState] = useState<{
     cardUuid: string;
     artId: string;
+    choice: Choice;
   } | null>(null);
   const [lastOpenCardUuid, setLastOpenCardUuid] = useState<string | undefined>(
     undefined,
@@ -83,7 +90,12 @@ export function ArtworkModal() {
 
   const prefetchedData = useArtworkModalStore((s) => s.prefetchedData);
 
-  const { isSearching, previewCardData, setPreviewCardData, handleSearch } = useArtworkSearch({ artSource });
+  // The card's own game, not the project's, decides what can be searched: without a catalogue, only uploads and card backs
+  const projectGame = useSettingsStore((state) => projectGameOf(state));
+  const cardGame = modalCard ? gameOfCard(modalCard, projectGame) : projectGame;
+  const cardHasCatalogue = hasCatalogue(cardGame);
+
+  const { isSearching, preview, setPreview, showPreview, clearPreview, guessCard } = useArtworkSearch();
 
   const {
     propsToRender,
@@ -92,13 +104,15 @@ export function ArtworkModal() {
     showCardbackButton,
     isUploadLibraryItem,
     hasUploadLibraryItems,
+    secondFaceName,
+    faceChosen,
   } = useArtworkDisplayMetadata({
     isModalOpen,
     modalCard,
     initialFace,
     selectedFace,
     prefetchedData,
-    previewCardData,
+    preview,
     selectedArtState,
     setArtSource,
     setSelectedFace,
@@ -130,37 +144,42 @@ export function ArtworkModal() {
     modalCard: rModalCard,
     linkedBackCard: rLinkedBackCard,
     selectedFace: rSelectedFace,
-    previewCardData: rPreviewCardData,
+    previewPrint: rPreviewPrint,
     displayName: rDisplayName,
-    displayPrints: rDisplayPrints,
     displaySelectedArtId: rDisplaySelectedArtId,
     finalProcessedDisplayUrl: rFinalProcessedDisplayUrl,
     activeCard: rActiveCard,
   } = propsToRender;
 
+  // The back of a two-faced card lists its second face's pictures, whatever is on the back
+  const shownName = isDFC && rSelectedFace === "back" && !rPreviewPrint && !isUploadLibraryItem ? tabLabels.back : rDisplayName;
+
   if (isModalOpen && modalCard?.uuid && modalCard.uuid !== lastOpenCardUuid) {
     setLastOpenCardUuid(modalCard.uuid);
-    setPreviewCardData(null);
+    setPreview(null);
     setApplyToAll(false);
-    setIsSearchOpen(initialOpenAdvancedSearch);
+    setWithOthersWaiting(true);
+    setIsSearchOpen(initialOpenAdvancedSearch && hasCatalogue(gameOfCard(modalCard, projectGameOf(useSettingsStore.getState()))));
     setShowCardbackLibrary(false);
     setActiveTab(initialTab);
     setSelectedFace(initialFace);
-    let newSource: ArtSource = useSettingsStore.getState().preferredArtSource;
+    const game = gameOfCard(modalCard, projectGameOf(useSettingsStore.getState()));
+    const sources = gameModule(game).sources;
+    let newSource: ArtSource = artTabInUse(game);
     if (initialArtSource) {
       newSource = initialArtSource;
     } else if (modalCard.imageId) {
-      if (extractMpcIdentifierFromImageId(modalCard.imageId)) {
-        newSource = "mpc";
-      } else if (modalCard.isUserUpload) {
-        newSource = "upload-library";
-      } else {
-        newSource = "scryfall";
-      }
+      newSource = modalCard.isUserUpload
+        ? ImageSource.UploadLibrary
+        : artTabOf(game, ownerOfPicture(modalCard.imageId)?.source);
     }
-    const tcg = useSettingsStore.getState().activeTcg;
-    if (tcg === "pokemon") {
-      newSource = "scryfall";
+    if (!hasCatalogue(game)) {
+      newSource = ImageSource.UploadLibrary;
+    } else if (sources.length < 2) {
+      newSource = CATALOGUE_TAB;
+    }
+    if (newSource === SECOND_TAB && sources[1]?.needsServer && useServerStatusStore.getState().status === "unavailable") {
+      newSource = CATALOGUE_TAB;
     }
     setArtSource(newSource);
   }
@@ -169,39 +188,39 @@ export function ArtworkModal() {
     if (!isModalOpen) {
       setLastOpenCardUuid(undefined);
     } else if (modalCard && initialFace) {
-      useSelectionStore
-        .getState()
-        .setFlipped([modalCard.uuid], initialFace === "back");
+      // Flips the card only when needed: opening the modal must not write anything otherwise
+      const selection = useSelectionStore.getState();
+      const wanted = initialFace === "back";
+      if (selection.flippedCards.has(modalCard.uuid) !== wanted) {
+        selection.setFlipped([modalCard.uuid], wanted);
+      }
     }
   }, [isModalOpen, modalCard, initialFace]);
 
   const handleFaceTabChange = useCallback((face: "front" | "back") => {
+    // Nothing that arrives later may switch the face the user chose
+    faceChosen();
     setSelectedFace(face);
+  }, [faceChosen]);
+
+  const showChosen = useCallback((cardUuid: string, artId: string, choice: Choice) => {
+    setSelectedArtState({ cardUuid, artId, choice });
+  }, []);
+  const forgetChosen = useCallback((choice: Choice) => {
+    setSelectedArtState((shown) => (shown?.choice === choice ? null : shown));
   }, []);
 
-  const setSelectedArtId = (artId: string) => {
-    if (modalCard?.uuid) {
-      setSelectedArtState({ cardUuid: modalCard.uuid, artId });
-    }
-  };
-  const setAppliedMpcCardId = useCallback(
-    (mpcId: string) => {
-      const url = getMpcAutofillImageUrl(mpcId);
-      if (url) setSelectedArtId(url);
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [modalCard?.uuid],
-  );
-
+  // A card whose lookup failed: its game is asked what the name most likely means. Never for a card that awaits the user's choice
   useEffect(() => {
     if (
       isModalOpen &&
       modalCard &&
       !modalCard.imageId &&
-      !previewCardData &&
-      !isSearching
+      !modalCard.awaitsChoice &&
+      !preview &&
+      hasCatalogue(gameOfCard(modalCard, projectGameOf(useSettingsStore.getState())))
     ) {
-      void handleSearch(modalCard.name, false);
+      void guessCard(modalCard, gameOfCard(modalCard, projectGameOf(useSettingsStore.getState())));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isModalOpen, modalCard?.uuid, modalCard?.imageId]);
@@ -219,42 +238,35 @@ export function ArtworkModal() {
     setIsEditingName(false);
   }, [editedName, rActiveCard, modalCard]);
 
-  const lastAutoAppliedRef = useRef<{ cardUuid: string; imageUrl: string } | null>(null);
+  const lastAutoAppliedRef = useRef<ArtPreview | null>(null);
 
+  // A guess is applied as soon as it is shown, unless the user has made a choice for that card
   useEffect(() => {
-    const imageUrl = rPreviewCardData?.imageUrls?.[0];
-    if (imageUrl && rActiveCard) {
-      const key = { cardUuid: rActiveCard.uuid, imageUrl };
-      if (
-        lastAutoAppliedRef.current?.cardUuid === key.cardUuid &&
-        lastAutoAppliedRef.current?.imageUrl === key.imageUrl
-      ) {
-        return;
+    if (!preview?.guess || lastAutoAppliedRef.current === preview) return;
+    if (!rActiveCard || rActiveCard.uuid !== preview.cardUuid) {
+      // The modal has moved to another card
+      if (!isModalOpen || (modalCard && modalCard.uuid !== preview.cardUuid && rLinkedBackCard?.uuid !== preview.cardUuid)) {
+        setPreview((current) => (current === preview ? null : current));
       }
-      lastAutoAppliedRef.current = key;
-      debugLog(
-        "[ArtworkModal] auto-apply: previewCardData changed, applying first print:",
-        imageUrl.substring(0, 80),
-      );
-      void handleSelectArtwork(imageUrl);
+      return;
     }
+    lastAutoAppliedRef.current = preview;
+    debugLog("[ArtworkModal] auto-apply: applying the guess:", preview.print.ref);
+    void handleSelectPrinting(preview.print, 0, { replacing: true, guess: preview.guess });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rPreviewCardData]);
+  }, [preview, rActiveCard?.uuid, isModalOpen]);
 
-  const { handleSelectArtwork, handleSelectMpcArt, handleSelectUploadLibraryArt } =
+  const { handleSelectPrinting, handleSelectMpcArt, handleSelectUploadLibraryArt } =
     useArtworkApplication({
       activeCard: rActiveCard,
       modalCard: rModalCard,
-      linkedBackCard: rLinkedBackCard,
       selectedFace: rSelectedFace,
       applyToAll,
-      isDFC,
-      previewCardData: rPreviewCardData,
-      displayPrints: rDisplayPrints,
-      artSource,
-      setSelectedArtId,
-      setAppliedMpcCardId,
-      setPreviewCardData,
+      withOthersWaiting,
+      secondFaceName,
+      showChosen,
+      forgetChosen,
+      clearPreview,
       handleFaceTabChange,
     });
 
@@ -288,11 +300,20 @@ export function ArtworkModal() {
     onNext: handleGoToNextCard,
   });
 
+  // On close, focus returns to the card that was shown
+  const lastShownUuid = useRef<string | null>(null);
+  useEffect(() => {
+    if (modalCard) lastShownUuid.current = modalCard.uuid;
+  }, [modalCard]);
+  const cardOnPage = useCallback(
+    () => document.querySelector<HTMLElement>(`[data-dnd-sortable-item="${lastShownUuid.current}"]`),
+    [],
+  );
+
   if (!modalCard && isModalOpen) {
     return null;
   }
 
-  // --- Render ---
   return (
     <>
       {isModalOpen && (
@@ -307,13 +328,15 @@ export function ArtworkModal() {
         isOpen={isModalOpen}
         onClose={pendingDeleteId ? () => { } : closeModal}
         mobileLandscapeSidebar
+        label={`Select Artwork for ${shownName ?? ""}`}
+        returnFocusTo={cardOnPage}
         header={
           <ArtworkModalSidebarHeader
-            previewCardData={rPreviewCardData}
+            previewCardData={rPreviewPrint}
             showCardbackLibrary={showCardbackLibrary}
-            setPreviewCardData={() => setPreviewCardData(null)}
+            setPreviewCardData={() => setPreview(null)}
             setShowCardbackLibrary={setShowCardbackLibrary}
-            displayName={rDisplayName}
+            displayName={shownName}
             isUploadLibraryItem={isUploadLibraryItem}
             isEditingName={isEditingName}
             editedName={editedName}
@@ -327,6 +350,9 @@ export function ArtworkModal() {
             artSource={artSource}
             setArtSource={setArtSource}
             hasUploadLibraryItems={hasUploadLibraryItems}
+            cardGame={cardGame}
+            onPrev={handleGoToPrevCard}
+            onNext={handleGoToNextCard}
           />
         }
       >
@@ -340,10 +366,13 @@ export function ArtworkModal() {
             selectedFace={rSelectedFace}
             onFaceTabChange={handleFaceTabChange}
             tabLabels={tabLabels}
-            showCardbackButton={!!showCardbackButton}
             showCardbackLibrary={showCardbackLibrary}
             setShowCardbackLibrary={setShowCardbackLibrary}
             onClose={closeModal}
+            modalIndex={modalIndex}
+            allCardsLength={allCards.length}
+            onPrev={handleGoToPrevCard}
+            onNext={handleGoToNextCard}
           />
           {activeTab === "artwork" && (
             <ArtworkTabContent
@@ -351,23 +380,24 @@ export function ArtworkModal() {
               linkedBackCard={rLinkedBackCard}
               selectedFace={rSelectedFace}
               isDFC={isDFC}
-              previewCardData={rPreviewCardData}
+              previewCardData={rPreviewPrint}
               showCardbackLibrary={showCardbackLibrary}
               setShowCardbackLibrary={setShowCardbackLibrary}
               applyToAll={applyToAll}
               setApplyToAll={setApplyToAll}
+              withOthersWaiting={withOthersWaiting}
+              setWithOthersWaiting={setWithOthersWaiting}
               tabLabels={tabLabels}
               defaultCardbackId={defaultCardbackId}
               hasUploadLibraryItems={hasUploadLibraryItems}
               displayName={rDisplayName}
-              displayPrints={rDisplayPrints}
               displaySelectedArtId={rDisplaySelectedArtId}
               finalProcessedDisplayUrl={rFinalProcessedDisplayUrl}
               zoomLevel={zoomLevel}
               onOpenSearch={() => setIsSearchOpen(true)}
               onSelectCardback={handleSelectCardback}
               onSetAsDefaultCardback={handleSetAsDefaultCardback}
-              onSelectArtwork={handleSelectArtwork}
+              onSelectPrinting={(print, face, amongCards) => handleSelectPrinting(print, face, amongCards ? { replacing: true } : { keepName: true })}
               onSelectMpcArt={handleSelectMpcArt}
               onSelectUploadLibraryArt={handleSelectUploadLibraryArt}
               onClose={closeModal}
@@ -377,6 +407,7 @@ export function ArtworkModal() {
               setArtSource={setArtSource}
               mpcFiltersCollapsed={mpcFiltersCollapsed}
               onMpcFiltersCollapsedChange={setMpcFiltersCollapsed}
+              cardGame={cardGame}
               activeTab={activeTab}
               setActiveTab={setActiveTab}
               setSelectedFace={handleFaceTabChange}
@@ -392,21 +423,28 @@ export function ArtworkModal() {
         </div>
       </ResponsiveModal>
       <AdvancedSearch
-        isOpen={isSearchOpen}
+        isOpen={isSearchOpen && cardHasCatalogue}
         onClose={() => setIsSearchOpen(false)}
-        onSelectCard={(name, mpcImageUrl, specificPrint) => {
+        game={cardGame}
+        onSelectPrinting={(print, shownFace) => {
+          // A front takes the printing's front, and its other face comes with it; a back takes the face that was shown
+          debugLog("[ArtworkModal] onSelectPrinting:", print.ref);
+          const face = rSelectedFace === "back" ? shownFace : 0;
+          if (rActiveCard) showPreview(rActiveCard.uuid, print, face);
+          void handleSelectPrinting(print, face, { replacing: true });
+        }}
+        onSelectCard={(name, mpcImageUrl) => {
           debugLog("[ArtworkModal] onSelectCard:", {
             name,
             mpcImageUrl: mpcImageUrl?.substring(0, 80),
-            specificPrint,
             currentArtSource: artSource,
           });
           if (mpcImageUrl) {
             debugLog(
-              "[ArtworkModal] onSelectCard: MPC path - calling handleSelectMpcArt",
+              "[ArtworkModal] onSelectCard: second source - calling handleSelectMpcArt",
             );
             const identifier = mpcImageUrl.split("id=")[1] || "";
-            handleSelectMpcArt({
+            void handleSelectMpcArt({
               identifier,
               name,
               smallThumbnailUrl: "",
@@ -417,19 +455,14 @@ export function ArtworkModal() {
               source: "",
               extension: "",
               size: 0,
-            }).then(() => setIsSearchOpen(false));
-          } else {
-            debugLog(
-              "[ArtworkModal] onSelectCard: Scryfall path - calling handleSearch",
-            );
-            handleSearch(name, true, specificPrint);
+            }, { replacing: true });
+            setIsSearchOpen(false);
           }
         }}
         onUploadLibraryItemSelect={(upload) => {
-          handleSelectUploadLibraryArt(upload).then(() => {
-            setArtSource("upload-library");
-            setIsSearchOpen(false);
-          });
+          void handleSelectUploadLibraryArt(upload);
+          setArtSource(ImageSource.UploadLibrary);
+          setIsSearchOpen(false);
         }}
         initialSource={artSource}
       />

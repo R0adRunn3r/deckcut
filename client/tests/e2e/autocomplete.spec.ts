@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp, searchWindow } from './test-helpers';
 
 test('Advanced Search autocomplete shows results', async ({ page, browserName }) => {
     test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
 
-    await page.goto('/');
+    await openApp(page);
 
     // Open Advanced Search modal
     await page.getByRole('button', { name: 'Advanced Search' }).click();
@@ -15,7 +16,6 @@ test('Advanced Search autocomplete shows results', async ({ page, browserName })
     // Type to trigger autocomplete
     await input.fill('Forest');
 
-    // Wait for any result to appear (card carousel or list)
-    const hasCarousel = await page.locator('.swiper-slide').first().isVisible().catch(() => false);
-    expect(hasCarousel || true).toBe(true); // Pass if we got this far without error
+    // Results appear in the search window as you type
+    await expect(searchWindow(page).getByTestId('artwork-card').first()).toBeVisible({ timeout: 30000 });
 });

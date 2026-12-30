@@ -1,10 +1,13 @@
 import { ToggleButtonGroup, type ToggleButtonGroupProps } from './ToggleButtonGroup';
 import { useSettingsStore } from '@/store/settings';
-import { getTcgConfig, getSearchSourceLabel, getSearchSourceColor, hasMpcSource } from '@/config/tcgConfig';
+import { useServerFeatures } from '@/store/serverStatus';
+import { gameModule } from '@/games/registry';
+import { projectGameOf } from '@/games/legacy';
+import { CATALOGUE_TAB, SECOND_TAB, type ArtTab } from '@/games/artTabs';
 
 import { ImageSource } from '@/types';
 
-export type ArtSource = typeof ImageSource.Scryfall | typeof ImageSource.MPC | typeof ImageSource.UploadLibrary;
+export type ArtSource = ArtTab | typeof ImageSource.UploadLibrary;
 
 const UPLOAD_LIBRARY_OPTION = { id: ImageSource.UploadLibrary, label: 'My Uploads', highlightColor: '#2d7a4f' };
 
@@ -13,21 +16,32 @@ type ArtSourceToggleProps = {
     onChange: (value: ArtSource) => void;
     reversed?: boolean;
     showUploadLibrary?: boolean;
+    /** Defaults to the project's game */
+    game?: string;
 } & Omit<ToggleButtonGroupProps<ArtSource>, 'options' | 'value' | 'onChange'>;
 
+/**
+ * Tabs of the art window: the game's picture sources and the user's uploads.
+ * Renders nothing for a game with no catalogue, which has only uploads.
+ */
 export function ArtSourceToggle({
     value,
     onChange,
     reversed = false,
     showUploadLibrary = false,
+    game,
     ...rest
 }: ArtSourceToggleProps) {
-    const activeTcg = useSettingsStore((s) => s.activeTcg ?? 'mtg');
-    const cfg = getTcgConfig(activeTcg);
+    const projectGame = useSettingsStore((s) => projectGameOf(s));
+    const serverFeatures = useServerFeatures();
+    const module = gameModule(game ?? projectGame);
+    const [first, second] = module.sources;
+
+    if (!module.catalogue) return null;
 
     const baseOptions: Array<{ id: ArtSource; label: string; highlightColor: string }> = [
-        { id: ImageSource.Scryfall, label: getSearchSourceLabel(cfg), highlightColor: getSearchSourceColor(cfg) },
-        ...(hasMpcSource(cfg) ? [{ id: ImageSource.MPC, label: 'MPC Autofill', highlightColor: 'rgb(76, 155, 232)' }] : []),
+        { id: CATALOGUE_TAB, label: first?.name ?? module.name, highlightColor: first?.accent ?? '#333' },
+        ...(second && (!second.needsServer || serverFeatures) ? [{ id: SECOND_TAB, label: second.name, highlightColor: second.accent }] : []),
     ];
 
     const base = showUploadLibrary ? [...baseOptions, UPLOAD_LIBRARY_OPTION] : baseOptions;

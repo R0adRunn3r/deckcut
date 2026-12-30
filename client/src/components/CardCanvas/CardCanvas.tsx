@@ -1,16 +1,7 @@
-/**
- * CardCanvas Component
- * 
- * WebGL-based card renderer with real-time adjustable parameters.
- * Used in the Card Editor for live preview and will be used in
- * PageView for Milestone 2.
- */
-
 import { useRef, useEffect, useCallback, memo, useState } from 'react';
 import { VS_CARD_CANVAS, FS_CARD_CANVAS } from './shaders';
 import { darkenModeToInt, type CardCanvasProps, type RenderParams } from './types';
 
-// Uniform locations cache
 interface UniformLocations {
     u_baseTexture: WebGLUniformLocation | null;
     u_distanceField: WebGLUniformLocation | null;
@@ -37,9 +28,6 @@ interface WebGLState {
     vao: WebGLVertexArrayObject;
 }
 
-/**
- * Create and compile a shader.
- */
 function createShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
     const shader = gl.createShader(type);
     if (!shader) throw new Error('Failed to create shader');
@@ -56,9 +44,6 @@ function createShader(gl: WebGL2RenderingContext, type: number, source: string):
     return shader;
 }
 
-/**
- * Create and link a program.
- */
 function createProgram(gl: WebGL2RenderingContext, vs: WebGLShader, fs: WebGLShader): WebGLProgram {
     const program = gl.createProgram();
     if (!program) throw new Error('Failed to create program');
@@ -76,11 +61,9 @@ function createProgram(gl: WebGL2RenderingContext, vs: WebGLShader, fs: WebGLSha
     return program;
 }
 
-/**
- * Create a texture from a Blob.
- */
 async function createTextureFromBlob(gl: WebGL2RenderingContext, blob: Blob): Promise<WebGLTexture> {
-    const bitmap = await createImageBitmap(blob);
+    // The shader works on colours that are not multiplied by their opacity
+    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
 
     const texture = gl.createTexture();
     if (!texture) throw new Error('Failed to create texture');
@@ -97,29 +80,23 @@ async function createTextureFromBlob(gl: WebGL2RenderingContext, blob: Blob): Pr
     return texture;
 }
 
-/**
- * Initialize WebGL state.
- */
 function initWebGL(canvas: HTMLCanvasElement): WebGLState {
     const gl = canvas.getContext('webgl2', {
         premultipliedAlpha: false,
-        preserveDrawingBuffer: true, // For renderToBlob
+        preserveDrawingBuffer: true, // lets the canvas be read back after a render
     });
 
     if (!gl) {
         throw new Error('WebGL2 not supported');
     }
 
-    // Create shaders and program
     const vs = createShader(gl, gl.VERTEX_SHADER, VS_CARD_CANVAS);
     const fs = createShader(gl, gl.FRAGMENT_SHADER, FS_CARD_CANVAS);
     const program = createProgram(gl, vs, fs);
 
-    // Clean up shaders (attached to program, no longer needed)
     gl.deleteShader(vs);
     gl.deleteShader(fs);
 
-    // Get uniform locations
     const uniforms: UniformLocations = {
         u_baseTexture: gl.getUniformLocation(program, 'u_baseTexture'),
         u_distanceField: gl.getUniformLocation(program, 'u_distanceField'),
@@ -137,7 +114,6 @@ function initWebGL(canvas: HTMLCanvasElement): WebGLState {
         u_sharpness: gl.getUniformLocation(program, 'u_sharpness'),
     };
 
-    // Create quad VAO
     const vao = gl.createVertexArray();
     if (!vao) throw new Error('Failed to create VAO');
 
@@ -168,9 +144,6 @@ function initWebGL(canvas: HTMLCanvasElement): WebGLState {
     };
 }
 
-/**
- * Update uniforms with current render parameters.
- */
 function updateUniforms(
     gl: WebGL2RenderingContext,
     uniforms: UniformLocations,
@@ -193,9 +166,6 @@ function updateUniforms(
     gl.uniform1f(uniforms.u_sharpness, params.sharpness);
 }
 
-/**
- * Render the card.
- */
 function render(state: WebGLState): void {
     const { gl, vao } = state;
 
@@ -204,9 +174,7 @@ function render(state: WebGLState): void {
     gl.bindVertexArray(null);
 }
 
-/**
- * CardCanvas - WebGL card renderer with real-time adjustments.
- */
+/** Renders one card with its adjustments in its own WebGL context. */
 export const CardCanvas = memo(function CardCanvas({
     baseTexture,
     distanceField,
@@ -232,14 +200,12 @@ export const CardCanvas = memo(function CardCanvas({
     const [webglFailed, setWebglFailed] = useState(false);
     const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
 
-    // Keep refs updated
     paramsRef.current = params;
     darknessFactorRef.current = darknessFactor;
     dimensionsRef.current = { width, height };
     onRenderRef.current = onRender;
     onReadyRef.current = onReady;
 
-    // Render function
     const doRender = useCallback(() => {
         const state = stateRef.current;
         const canvas = canvasRef.current;
@@ -248,7 +214,6 @@ export const CardCanvas = memo(function CardCanvas({
         const { gl, program, uniforms, baseTexture: baseTex, distanceTexture } = state;
         const { width: w, height: h } = dimensionsRef.current;
 
-        // Set canvas size
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
@@ -260,7 +225,6 @@ export const CardCanvas = memo(function CardCanvas({
 
         gl.useProgram(program);
 
-        // Bind textures
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, baseTex);
         gl.uniform1i(uniforms.u_baseTexture, 0);
@@ -271,35 +235,30 @@ export const CardCanvas = memo(function CardCanvas({
             gl.uniform1i(uniforms.u_distanceField, 1);
         }
 
-        // Update uniforms
         updateUniforms(gl, uniforms, paramsRef.current, darknessFactorRef.current, w, h);
 
-        // Render
         render(state);
 
         onRenderRef.current?.();
     }, []);
 
-    // Initialize WebGL on mount
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
 
-        // Handle WebGL context loss - browser reclaims context when too many exist
+        // The browser reclaims contexts when too many exist
         const handleContextLost = (e: Event) => {
             e.preventDefault();
             console.warn('[CardCanvas] WebGL context lost');
             stateRef.current = null;
         };
 
-        // Handle WebGL context restoration - re-initialize when context is restored
         const handleContextRestored = () => {
             try {
                 stateRef.current = initWebGL(canvas);
-                // Reset blob refs to force texture reload
+                // Forces the textures to load again
                 baseTextureBlobRef.current = null;
                 distanceFieldBlobRef.current = null;
-                // Trigger re-render to reload textures
                 doRender();
             } catch (err) {
                 console.error('[CardCanvas] WebGL re-init failed:', err);
@@ -312,8 +271,7 @@ export const CardCanvas = memo(function CardCanvas({
         try {
             stateRef.current = initWebGL(canvas);
 
-            // Reset blob refs to force texture reload on this new WebGL context
-            // This is critical for React Strict Mode where refs persist but WebGL context is new
+            // Forces the textures to load in this context: in React Strict Mode the refs outlive the previous one
             baseTextureBlobRef.current = null;
             distanceFieldBlobRef.current = null;
         } catch (err) {
@@ -324,7 +282,6 @@ export const CardCanvas = memo(function CardCanvas({
         return () => {
             canvas.removeEventListener('webglcontextlost', handleContextLost);
             canvas.removeEventListener('webglcontextrestored', handleContextRestored);
-            // Cleanup
             const state = stateRef.current;
             if (state) {
                 const { gl, program, baseTexture, distanceTexture, vao } = state;
@@ -332,35 +289,31 @@ export const CardCanvas = memo(function CardCanvas({
                 if (distanceTexture) gl.deleteTexture(distanceTexture);
                 gl.deleteVertexArray(vao);
                 gl.deleteProgram(program);
-                // Explicitly release WebGL context to avoid hitting browser context limits
+                // Browsers limit the number of live contexts
                 gl.getExtension('WEBGL_lose_context')?.loseContext();
                 stateRef.current = null;
             }
         };
     }, [doRender]);
 
-    // Load textures when blobs change
     useEffect(() => {
         const state = stateRef.current;
         if (!state) return;
 
         const { gl } = state;
 
-        // Load base texture if changed
         if (baseTexture !== baseTextureBlobRef.current) {
             baseTextureBlobRef.current = baseTexture;
 
             void createTextureFromBlob(gl, baseTexture).then((texture) => {
-                // Guard against stale closure (React Strict Mode remount)
+                // Remounted meanwhile (React Strict Mode)
                 if (stateRef.current !== state) {
                     gl.deleteTexture(texture);
                     return;
                 }
                 if (state.baseTexture) gl.deleteTexture(state.baseTexture);
                 state.baseTexture = texture;
-                // Trigger re-render
                 doRender();
-                // Call onReady once after first successful texture load
                 if (!hasCalledReadyRef.current) {
                     hasCalledReadyRef.current = true;
                     onReadyRef.current?.();
@@ -370,30 +323,25 @@ export const CardCanvas = memo(function CardCanvas({
             });
         }
 
-        // Load distance field if changed
         if (distanceField && distanceField !== distanceFieldBlobRef.current) {
             distanceFieldBlobRef.current = distanceField;
 
             void createTextureFromBlob(gl, distanceField).then((texture) => {
-                // Guard against stale closure
                 if (stateRef.current !== state) {
                     gl.deleteTexture(texture);
                     return;
                 }
                 if (state.distanceTexture) gl.deleteTexture(state.distanceTexture);
                 state.distanceTexture = texture;
-                // Trigger re-render
                 doRender();
             });
         }
     }, [baseTexture, distanceField, doRender]);
 
-    // Re-render when params change
     useEffect(() => {
         doRender();
     }, [params, darknessFactor, width, height, doRender]);
 
-    // Create fallback URL when WebGL fails
     useEffect(() => {
         if (webglFailed && baseTexture) {
             const url = URL.createObjectURL(baseTexture);
@@ -402,12 +350,8 @@ export const CardCanvas = memo(function CardCanvas({
         }
     }, [webglFailed, baseTexture]);
 
-    // Fallback to img when WebGL fails - use CSS filters for approximation
+    // Without WebGL, CSS filters approximate brightness, contrast and saturation
     if (webglFailed) {
-        // CSS filter approximation:
-        // - brightness: maps -50..+50 to 0.804..1.196 (CSS brightness 1.0 = no change)
-        // - contrast: direct (CSS contrast 1.0 = no change)
-        // - saturate: direct (CSS saturate 1.0 = no change)
         const cssBrightness = 1 + (params.brightness / 255);
         const cssContrast = params.contrast;
         const cssSaturate = params.saturation;

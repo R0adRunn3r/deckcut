@@ -111,4 +111,17 @@ describe('SettingsPanel', () => {
 
         expect(screen.getByText('5')).toBeDefined();
     });
+
+    it('shows a tag such as New, and reports any use of its contents', () => {
+        const onInteract = vi.fn();
+        render(
+            <SettingsPanel id="twoSided" title="Two-Sided Printing" isOpen={true} onToggle={vi.fn()} icon={Settings} tag="New" onInteract={onInteract}>
+                <button type="button">Inside</button>
+            </SettingsPanel>
+        );
+        expect(screen.getByText('New')).toBeDefined();
+        fireEvent.pointerDown(screen.getByText('Inside'));
+        fireEvent.keyDown(screen.getByText('Inside'), { key: 'Tab' });
+        expect(onInteract).toHaveBeenCalledTimes(2);
+    });
 });

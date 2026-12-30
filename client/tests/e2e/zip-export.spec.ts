@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -8,11 +9,13 @@ const __dirname = path.dirname(__filename);
 test.describe('ZIP Export', () => {
     test('should download a ZIP file with correct filename', async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky with downloads');
-        await page.goto('/');
+        await openApp(page);
 
-        // Upload MPC XML to populate cards
-        const fileInput = page.locator('input#import-mpc-xml');
-        await fileInput.setInputFiles(path.join(__dirname, '../fixtures/mpc-cards.xml'));
+        // Two pictures, so two cards (nothing here needs the server)
+        await page.locator('input#upload-images-unified').setInputFiles([
+            path.join(__dirname, '../fixtures/harbor-watch.png'),
+            path.join(__dirname, '../fixtures/rising-tide-bleed.jpg'),
+        ]);
 
         // Wait for cards to appear
         await expect(page.locator('[data-dnd-sortable-item]')).toHaveCount(2, { timeout: 30000 });

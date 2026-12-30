@@ -5,9 +5,12 @@ import { useLiveQuery } from "dexie-react-hooks";
 import type { CardOption } from "../../../shared/types";
 
 import { ResizeHandle } from "../components/CardEditorModal/ResizeHandle";
-import { ToastContainer, DonationBanner } from "../components/common";
+import { ToastContainer } from "../components/common";
 import { PageView, PageSettingsControls } from "../components/PageView";
 import { UploadSection } from "../components/UploadSection";
+import { ImageDropAndPaste } from "../components/Upload/ImageDropAndPaste";
+import { TwoSidedWizardMount } from "../components/TwoSided/wizard/TwoSidedWizardMount";
+import { SHOW_SETTINGS_EVENT } from "../components/TwoSided/panel/reveal";
 
 import { useImageProcessing } from "../hooks/useImageProcessing";
 import { useProcessingMonitor } from "../hooks/useProcessingMonitor";
@@ -24,38 +27,47 @@ import { ensureBuiltinCardbacksInDb } from "../helpers/cardbackLibrary";
 import { initializeFlipState, useSelectionStore } from "../store/selection";
 import { useFilteredAndSortedCards } from "../hooks/useFilteredAndSortedCards";
 
-import { getExpectedBleedWidth, getHasBuiltInBleed, getEffectiveBleedMode, type GlobalSettings } from "../helpers/imageSpecs";
+import { getExpectedBleedWidth, getHasBuiltInBleed, getEffectiveBleedMode, isAutomaticBleed, preparedReadingIsCurrent, type GlobalSettings } from "../helpers/imageSpecs";
 import { CONSTANTS } from "@/constants/commonConstants";
+import { projectPreparedDpi } from "@/helpers/pdf/resolution";
+import { expectedRenderKey, preparedRenderKey } from "@/helpers/bleedFill";
+import { cardGeometryKey } from "@/helpers/cardSize";
+import { cardSizeOf } from "@/store/settings";
+import { backfillSourceSize, sizeNotLookedFor } from "@/helpers/pictureSize";
+import { projectCardsWithPictures, rereadAutomaticBleed } from "@/helpers/automaticBleed";
+import { earlierPreparationStands } from "@/helpers/earlierPreparation";
+import { hasEarlierEdges } from "@/helpers/pictureEdges";
 
-
-
-// Stable empty arrays to prevent useEffect dependency changes
+// Stable references, so effects do not re-run while the queries load
 const EMPTY_CARDS: CardOption[] = [];
 const EMPTY_IMAGES: Image[] = [];
+/** px. Below this width even a window with a mouse shows one view at a time: two 320 px side panels leave under 260 px for the sheet */
+const NARROW_WINDOW = 900;
 
 export default function ProxyBuilderPage() {
   const bleedEdge = useSettingsStore((state) => state.bleedEdge);
   const bleedEdgeWidth = useSettingsStore((state) => state.bleedEdgeWidth);
   const bleedEdgeUnit = useSettingsStore((state) => state.bleedEdgeUnit);
-  // Images with bleed settings (new schema)
   const withBleedSourceAmount = useSettingsStore((state) => state.withBleedSourceAmount);
   const withBleedTargetMode = useSettingsStore((state) => state.withBleedTargetMode);
   const withBleedTargetAmount = useSettingsStore((state) => state.withBleedTargetAmount);
-  // Images without bleed settings (new schema)
   const noBleedTargetMode = useSettingsStore((state) => state.noBleedTargetMode);
   const noBleedTargetAmount = useSettingsStore((state) => state.noBleedTargetAmount);
+  const bleedFill = useSettingsStore((state) => state.bleedFill);
+  const bleedSolidMode = useSettingsStore((state) => state.bleedSolidMode);
+  const bleedSolidColor = useSettingsStore((state) => state.bleedSolidColor);
+  const keepTransparency = useSettingsStore((state) => state.keepTransparency);
+  const resampleFilter = useSettingsStore((state) => state.resampleFilter);
+  const cardGeometry = useSettingsStore((state) => cardGeometryKey(cardSizeOf(state), state.pictureFit));
 
-  // Filter settings (needed for change detection in auto-flip)
   const filterManaCost = useSettingsStore((state) => state.filterManaCost);
   const filterColors = useSettingsStore((state) => state.filterColors);
   const filterTypes = useSettingsStore((state) => state.filterTypes);
   const filterCategories = useSettingsStore((state) => state.filterCategories);
   const filterMatchType = useSettingsStore((state) => state.filterMatchType);
 
-  // Convert to mm for processing (stored value may be in inches)
   const bleedEdgeWidthMm = bleedEdgeUnit === 'in' ? bleedEdgeWidth * CONSTANTS.MM_PER_IN : bleedEdgeWidth;
 
-  // UI Panels (Global User Preferences)
   const settingsPanelWidth = useUserPreferencesStore((state) => state.preferences?.settingsPanelWidth ?? 320);
   const setSettingsPanelWidth = useUserPreferencesStore((state) => state.setSettingsPanelWidth);
   const isSettingsPanelCollapsed = useUserPreferencesStore((state) => state.preferences?.isSettingsPanelCollapsed ?? false);
@@ -64,7 +76,6 @@ export default function ProxyBuilderPage() {
 
   const imageProcessor = useMemo(() => ImageProcessor.getInstance(), []);
 
-  // Monitor worker activity to show/hide processing toast at the right time
   useProcessingMonitor(imageProcessor);
 
   const isUploadPanelCollapsed = useUserPreferencesStore((state) => state.preferences?.isUploadPanelCollapsed ?? false);
@@ -73,7 +84,6 @@ export default function ProxyBuilderPage() {
   const uploadPanelWidth = useUserPreferencesStore((state) => state.preferences?.uploadPanelWidth ?? 320);
   const setUploadPanelWidth = useUserPreferencesStore((state) => state.setUploadPanelWidth);
 
-  // Mobile detection and state
   const [isMobile, setIsMobile] = useState(false);
   const [isLandscape, setIsLandscape] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -91,30 +101,32 @@ export default function ProxyBuilderPage() {
     return "preview";
   });
 
-  // Track previous width to detect actual rotation vs keyboard opening
   const lastWidth = useRef(typeof window !== 'undefined' ? window.innerWidth : 0);
 
   useEffect(() => {
     localStorage.setItem("activeMobileView", activeMobileView);
   }, [activeMobileView]);
 
+  // A link to a settings section, followed from another view, brings Settings forward
+  useEffect(() => {
+    if (!isMobile) return;
+    const showSettings = () => setActiveMobileView("settings");
+    window.addEventListener(SHOW_SETTINGS_EVENT, showSettings);
+    return () => window.removeEventListener(SHOW_SETTINGS_EVENT, showSettings);
+  }, [isMobile]);
+
   useEffect(() => {
     const checkLayout = () => {
       const width = window.innerWidth;
 
-      // Mobile detection
       const isTouch = window.matchMedia("(pointer: coarse)").matches;
       const hasHover = window.matchMedia("(hover: hover)").matches;
 
-      // Strict mobile check:
-      // We require !hasHover to prevent desktop users from triggering mobile view
-      // when zooming in (which reduces window.innerWidth) or resizing the window.
-      // DevTools mobile emulation correctly simulates !hasHover, so testing still works.
-      const isMobileDevice = !hasHover && (width < 768 || (isTouch && width < 1024));
+      // One view at a time on phones, tablets held upright, and windows too narrow for three columns
+      const isMobileDevice = hasHover ? width < NARROW_WINDOW : (width < 768 || (isTouch && width < 1024));
 
       setIsMobile(isMobileDevice);
 
-      // Orientation detection
       const isLandscapeQuery = window.matchMedia("(orientation: landscape)").matches;
       setIsLandscape(isLandscapeQuery);
 
@@ -168,20 +180,15 @@ export default function ProxyBuilderPage() {
     [createResizeHandler, uploadPanelWidth, setUploadPanelWidth, isUploadPanelCollapsed, toggleUploadPanel]
   );
 
-  // On startup, ensure built-in cardbacks are properly initialized BEFORE card processing
-  // This must run early to avoid race conditions with stale cached images
+  // Must run before card processing, which could otherwise use stale cached cardbacks
   useEffect(() => {
     void ensureBuiltinCardbacksInDb();
   }, []);
 
-  // On startup, initialize flip state from local storage
   useEffect(() => {
     void initializeFlipState();
   }, []);
 
-
-
-  // On startup, clean expired image cache entries (non-blocking)
   useEffect(() => {
     const timer = setTimeout(() => {
       enforceImageCacheLimits();
@@ -190,22 +197,16 @@ export default function ProxyBuilderPage() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Get current DPI for comparison in processUnprocessed
-  const dpi = useSettingsStore((state) => state.dpi);
+  // Capped resolution of background-prepared images (see preparedExportDpi)
+  const dpi = useSettingsStore((state) => projectPreparedDpi(state));
 
-  // Subscribe to imageVersion to trigger refresh when images are processed
-  // This works around a Dexie useLiveQuery reactivity issue where updates to
-  // displayBlob on existing image records don't always trigger re-renders
+  // Works around useLiveQuery not always re-rendering when displayBlob changes on an existing record
   const imageVersion = useLoadingStore((state) => state.imageVersion);
 
-  // PERFORMANCE: Centralized database queries (single source of truth)
-  // This replaces multiple redundant useLiveQuery calls across child components
   const currentProjectId = useProjectStore((state) => state.currentProjectId);
   const activeProjectIdRef = useRef(currentProjectId);
   useEffect(() => { activeProjectIdRef.current = currentProjectId; }, [currentProjectId]);
 
-  // Live query for cards - filtered by current project
-  // In unified architecture, db.cards contains ALL projects' cards
   const allCardsQuery = useLiveQuery(async () => {
     if (!currentProjectId) return [];
     return db.cards
@@ -213,8 +214,7 @@ export default function ProxyBuilderPage() {
       .sortBy('order');
   }, [currentProjectId]);
 
-
-  // Rebalance card orders on project switch to prevent floating point issues
+  // Orders are fractional; rebalancing on project switch keeps them within floating-point precision
   useEffect(() => {
     if (currentProjectId) {
       const timer = setTimeout(() => {
@@ -227,8 +227,7 @@ export default function ProxyBuilderPage() {
   const allImagesQuery = useLiveQuery(async () => {
     const images: Image[] = [];
     await db.images.each((img) => {
-      // Exclude heavy originalBlob from UI state to prevent OOM
-      // We process one by one in ensureProcessed, so we don't need it here
+      // originalBlob is left out of the UI state to prevent running out of memory
       const { originalBlob: _, ...rest } = img;
       images.push(rest as Image);
     });
@@ -236,20 +235,16 @@ export default function ProxyBuilderPage() {
   }, [imageVersion, currentProjectId]);
 
   const allCards = allCardsQuery ?? EMPTY_CARDS;
-  // Apply filter/sort settings from store
   const { filteredAndSortedCards, idsToFlip } = useFilteredAndSortedCards(allCards);
 
-  // Auto-flip logic based on filters
-  // Auto-flip logic based on filters - Event Driven
   const setFlipped = useSelectionStore((state) => state.setFlipped);
 
-  // Create a stable hash of filter state to detect actual changes
   const filtersHash = useMemo(() => {
     return [
       filterManaCost.join(','),
-      filterColors.sort().join(','),
-      filterTypes.sort().join(','),
-      filterCategories.sort().join(','),
+      [...filterColors].sort().join(','),
+      [...filterTypes].sort().join(','),
+      [...filterCategories].sort().join(','),
       filterMatchType
     ].join('|');
   }, [filterManaCost, filterColors, filterTypes, filterCategories, filterMatchType]);
@@ -257,19 +252,16 @@ export default function ProxyBuilderPage() {
   const prevFiltersHash = useRef<string | null>(null);
 
   useEffect(() => {
-    // Only execute auto-flip if filters actually changed (or first load)
+    // Flip only when the filters change, so the user's own flips are kept
     const filtersChanged = prevFiltersHash.current !== filtersHash;
 
     if (filtersChanged) {
-      // Update hash immediately so we don't re-trigger on next render if nothing else changed
       prevFiltersHash.current = filtersHash;
 
       if (idsToFlip && idsToFlip.length > 0) {
-        // Group by target state
         const toTrue = idsToFlip.filter(x => x.targetState).map(x => x.uuid);
         const toFalse = idsToFlip.filter(x => !x.targetState).map(x => x.uuid);
 
-        // Perform updates
         if (toTrue.length > 0) setFlipped(toTrue, true);
         if (toFalse.length > 0) setFlipped(toFalse, false);
       }
@@ -277,7 +269,6 @@ export default function ProxyBuilderPage() {
   }, [idsToFlip, setFlipped, filtersHash]);
   const allImages = allImagesQuery ?? EMPTY_IMAGES;
 
-  // Derived values (no additional DB queries needed)
   const cardCount = allCards.length;
 
   const { getLoadingState, ensureProcessed, reprocessSelectedImages, cancelProcessing } =
@@ -290,21 +281,22 @@ export default function ProxyBuilderPage() {
       imageProcessor,
     });
 
-  // Background enrichment for MPC imports (keep hook for enrichment logic)
   useCardEnrichment();
 
   useEffect(() => {
     if (!allCards) return;
 
     const processUnprocessed = async () => {
-      // Use efficient cursor iteration to avoid loading all huge blobs into memory at once
+      // Automatic bleed must be read for this card size first; if a card changes, the query re-runs this effect
+      if ((await rereadAutomaticBleed(allCards)) > 0) return;
+
+      // Cursor iteration without originalBlob, to avoid loading every large blob at once
       const imagesById = new Map<string, Image>();
       await db.images.each((img) => {
         const { originalBlob: _, ...rest } = img;
         imagesById.set(img.id, rest as Image);
       });
 
-      // Deduplicate by imageId - only process each unique image once
       const imageIdToRepresentativeCard = new Map<string, CardOption>();
 
       const state = useSettingsStore.getState();
@@ -333,15 +325,22 @@ export default function ProxyBuilderPage() {
       for (const card of allCardsAndBacks) {
         if (!card.imageId) continue;
 
-        // Skip if we already have a representative card for this imageId
         if (imageIdToRepresentativeCard.has(card.imageId)) continue;
 
-        const img = imagesById.get(card.imageId);
+        let img = imagesById.get(card.imageId);
 
-        // Check if fully processed using same smart logic as ensureProcessed
         if (!img?.displayBlob || !img?.displayBlobDarkened || !img?.exportBlob) {
           imageIdToRepresentativeCard.set(card.imageId, card);
           continue;
+        }
+
+        // Older records lack the picture's size: read it once from the file header
+        if (sizeNotLookedFor(img)) {
+          const size = await backfillSourceSize(card.imageId);
+          if (size) {
+            img = { ...img, ...size };
+            imagesById.set(card.imageId, img);
+          }
         }
 
         const expectedBleedWidth = getExpectedBleedWidth(card, settings.bleedEdgeWidth, settings);
@@ -350,58 +349,67 @@ export default function ProxyBuilderPage() {
 
         const isDpiMatch = img.exportDpi === dpi;
         const isBleedMatch = img.exportBleedWidth !== undefined && Math.abs(img.exportBleedWidth - expectedBleedWidth) < 0.001;
-        // Also check generation parameters match (same as ensureProcessed smart cache)
-        const isBuiltInBleedMatch = img.generatedHasBuiltInBleed === hasBuiltInBleed;
+        // Automatic card: compare the reading for this card size, not the stored flag
+        const isBuiltInBleedMatch = isAutomaticBleed(card) ? preparedReadingIsCurrent(card, state, img) : img.generatedHasBuiltInBleed === hasBuiltInBleed;
         const isBleedModeMatch = img.generatedBleedMode === effectiveBleedMode;
+        const isFillMatch = preparedRenderKey(img) === expectedRenderKey(card, state, img);
+        // Prepared before card sizes were recorded: valid only if the placement is unchanged
+        const isPlacedAsNow = earlierPreparationStands(card, state, img);
 
-        const isProcessed = isDpiMatch && isBleedMatch && isBuiltInBleedMatch && isBleedModeMatch;
+        const isProcessed = isDpiMatch && isBleedMatch && isBuiltInBleedMatch && isBleedModeMatch && isFillMatch && isPlacedAsNow &&
+          !(await hasEarlierEdges(img));
 
         if (!isProcessed) {
           imageIdToRepresentativeCard.set(card.imageId, card);
         }
-        // Note: Don't call markCacheHit/markCardProcessed here - ensureProcessed handles cache tracking
       }
 
       const uniqueUnprocessedCount = imageIdToRepresentativeCard.size;
       if (uniqueUnprocessedCount > 0) {
-        // Process once per unique imageId using representative card
-        // ImageProcessor's queue handles worker concurrency limiting
         for (const card of imageIdToRepresentativeCard.values()) {
           void ensureProcessed(card, Priority.LOW);
         }
       }
     };
 
-    // Debounce slightly to avoid thrashing on bulk adds
     const timer = setTimeout(() => processUnprocessed(), 200);
     return () => clearTimeout(timer);
-  }, [allCards, ensureProcessed, dpi, bleedEdge, bleedEdgeWidthMm, bleedEdgeUnit]);
+  }, [allCards, ensureProcessed, dpi, bleedEdge, bleedEdgeWidthMm, bleedEdgeUnit, cardGeometry]);
 
-  // Trigger reprocessing when DPI or bleed settings actually change
   const prevDpi = useRef(dpi);
   const prevBleedEdge = useRef(bleedEdge);
-  const prevBleedEdgeWidth = useRef(bleedEdgeWidth);
-  // Track previous bleed settings to trigger updates (new schema)
+  const prevBleedEdgeWidth = useRef(bleedEdgeWidthMm);
   const prevWithBleedSourceAmount = useRef(withBleedSourceAmount);
   const prevWithBleedTargetMode = useRef(withBleedTargetMode);
   const prevWithBleedTargetAmount = useRef(withBleedTargetAmount);
   const prevNoBleedTargetMode = useRef(noBleedTargetMode);
   const prevNoBleedTargetAmount = useRef(noBleedTargetAmount);
+  const prevBleedFill = useRef(bleedFill);
+  const prevBleedSolidMode = useRef(bleedSolidMode);
+  const prevBleedSolidColor = useRef(bleedSolidColor);
+  const prevKeepTransparency = useRef(keepTransparency);
+  const prevResampleFilter = useRef(resampleFilter);
+  const prevCardGeometry = useRef(cardGeometry);
 
   useEffect(() => {
     const dpiChanged = prevDpi.current !== dpi;
     const bleedEdgeChanged = prevBleedEdge.current !== bleedEdge;
     const bleedWidthChanged = prevBleedEdgeWidth.current !== bleedEdgeWidthMm;
 
-    // Check for changes in bleed settings
     const bleedSettingsChanged =
       prevWithBleedSourceAmount.current !== withBleedSourceAmount ||
       prevWithBleedTargetMode.current !== withBleedTargetMode ||
       prevWithBleedTargetAmount.current !== withBleedTargetAmount ||
       prevNoBleedTargetMode.current !== noBleedTargetMode ||
       prevNoBleedTargetAmount.current !== noBleedTargetAmount;
+    const fillChanged =
+      prevBleedFill.current !== bleedFill ||
+      prevBleedSolidMode.current !== bleedSolidMode ||
+      prevBleedSolidColor.current !== bleedSolidColor ||
+      prevKeepTransparency.current !== keepTransparency ||
+      prevResampleFilter.current !== resampleFilter ||
+      prevCardGeometry.current !== cardGeometry;
 
-    // Update all refs for next comparison
     prevDpi.current = dpi;
     prevBleedEdge.current = bleedEdge;
     prevBleedEdgeWidth.current = bleedEdgeWidthMm;
@@ -410,18 +418,23 @@ export default function ProxyBuilderPage() {
     prevWithBleedTargetAmount.current = withBleedTargetAmount;
     prevNoBleedTargetMode.current = noBleedTargetMode;
     prevNoBleedTargetAmount.current = noBleedTargetAmount;
+    prevBleedFill.current = bleedFill;
+    prevBleedSolidMode.current = bleedSolidMode;
+    prevBleedSolidColor.current = bleedSolidColor;
+    prevKeepTransparency.current = keepTransparency;
+    prevResampleFilter.current = resampleFilter;
+    prevCardGeometry.current = cardGeometry;
 
-    // Only reprocess if settings actually changed
-    if (!dpiChanged && !bleedEdgeChanged && !bleedWidthChanged && !bleedSettingsChanged) {
+    if (!dpiChanged && !bleedEdgeChanged && !bleedWidthChanged && !bleedSettingsChanged && !fillChanged) {
       return;
     }
 
     const timer = setTimeout(async () => {
       cancelProcessing();
 
-      const allCards = await db.cards.toArray();
-      // Only reprocess cards that have an image AND whose processed state doesn't match new settings
-      const cardsWithImages = allCards.filter(c => c.imageId);
+      // Only the open project: others are prepared for their own settings when opened
+      const cardsWithImages = await projectCardsWithPictures(activeProjectIdRef.current);
+      await rereadAutomaticBleed(cardsWithImages);
 
       if (cardsWithImages.length === 0) return;
 
@@ -442,25 +455,34 @@ export default function ProxyBuilderPage() {
         imageMap.set(img.id, rest as Image);
       });
 
+      const withEarlierEdges = new Set<string>();
+      await Promise.all([...imageMap.values()].map(async (img) => { if (await hasEarlierEdges(img)) withEarlierEdges.add(img.id); }));
+
       const cardsToReprocess = cardsWithImages.filter(card => {
         if (!card.imageId) return false;
         const img = imageMap.get(card.imageId);
-        if (!img) return true; // Image record missing, reprocess
+        if (!img) return true;
 
-        // Check if image matches current settings
         const expectedBleedWidth = getExpectedBleedWidth(card, settings.bleedEdgeWidth, settings);
 
-        // Conditions requiring reprocessing:
-        // 1. Export DPI mismatch
         if (img.exportDpi !== dpi) return true;
 
-        // 2. Export bleed width mismatch (allow small float diff)
         if (img.exportBleedWidth === undefined) return true;
         const diff = Math.abs(img.exportBleedWidth - expectedBleedWidth);
         if (diff > 0.001) return true;
 
-        // 3. Missing blobs (shouldn't happen if fully processed, but good safety)
         if (!img.displayBlob || !img.exportBlob) return true;
+
+        if (preparedRenderKey(img) !== expectedRenderKey(card, state, img)) return true;
+
+        // The render key does not cover an automatic card's bleed reading
+        if (!preparedReadingIsCurrent(card, state, img)) return true;
+
+        // Prepared before card sizes were recorded, and placed differently now
+        if (!earlierPreparationStands(card, state, img)) return true;
+
+        // Outdated edges: any pending job for these was cancelled above
+        if (withEarlierEdges.has(card.imageId)) return true;
 
         return false;
       });
@@ -468,9 +490,8 @@ export default function ProxyBuilderPage() {
       if (cardsToReprocess.length > 0) {
         void reprocessSelectedImages(cardsToReprocess, bleedEdge ? bleedEdgeWidthMm : 0);
 
-        // After reprocessing, queue effect re-rendering for cards with active adjustments
-        // This is scheduled after a delay to let base image processing complete first
-        if (dpiChanged) {
+        // Effects are rendered from the reprocessed images, so give those time to finish
+        if (dpiChanged || fillChanged) {
           setTimeout(async () => {
             const freshImages = await db.images.toArray();
             const freshImageMap = new Map(freshImages.map(i => [i.id, i]));
@@ -483,31 +504,29 @@ export default function ProxyBuilderPage() {
               .map(card => ({
                 card,
                 exportBlob: freshImageMap.get(card.imageId!)!.exportBlob!,
+                fillKey: preparedRenderKey(freshImageMap.get(card.imageId!)),
               }));
 
             if (effectTasks.length > 0) {
               queueBulkPreRender(effectTasks);
             }
-          }, 2000); // Wait for base image reprocessing to complete
+          }, 2000);
         }
       }
-    }, 500); // Debounce by 500ms
+    }, 500);
 
     return () => clearTimeout(timer);
   }, [
     allCards, ensureProcessed, dpi, bleedEdgeUnit,
     withBleedSourceAmount, withBleedTargetMode, withBleedTargetAmount,
-    noBleedTargetMode, noBleedTargetAmount,
-    // Add missing deps
+    noBleedTargetMode, noBleedTargetAmount, bleedFill, bleedSolidMode, bleedSolidColor, keepTransparency, resampleFilter, cardGeometry,
     reprocessSelectedImages, cancelProcessing, bleedEdge, bleedEdgeWidthMm
   ]);
 
-  // Mobile Layout
+  // TwoSidedWizardMount is the second child of both layouts, so it stays mounted when they switch
   if (isMobile) {
-    return (
+    return (<>
       <div className={`flex ${isLandscape ? 'flex-row' : 'flex-col'} h-dvh overflow-hidden bg-gray-50 dark:bg-gray-900`}>
-        <DonationBanner />
-        {/* Navigation - Left for Landscape, Bottom for Portrait */}
         <div className={`
           ${isLandscape
             ? 'w-20 h-full border-r flex-col pt-4 pb-4 justify-center gap-8'
@@ -550,6 +569,7 @@ export default function ProxyBuilderPage() {
         </div>
 
         <div className="flex-1 overflow-hidden relative">
+          <ImageDropAndPaste />
           <div className={activeMobileView === "upload" ? "block h-full" : "hidden"}>
             <UploadSection
               isCollapsed={false}
@@ -559,8 +579,7 @@ export default function ProxyBuilderPage() {
             />
           </div>
 
-          {/* Preview tab uses visibility:hidden instead of display:none to preserve WebGL context
-              on mobile when switching tabs. Using display:none corrupts the canvas on Android. */}
+          {/* visibility:hidden instead of display:none, which corrupts the WebGL canvas on Android */}
           <div
             className="h-full"
             style={{
@@ -592,13 +611,13 @@ export default function ProxyBuilderPage() {
           </div>
         </div>
       </div >
-    );
+      <TwoSidedWizardMount />
+    </>);
   }
 
-  // Desktop Layout
-  return (
+  return (<>
     <div className="flex flex-col h-dvh overflow-hidden">
-      <DonationBanner />
+      <ImageDropAndPaste />
       <div className="flex flex-row flex-1 overflow-hidden relative">
         <div
           className="relative transition-all duration-200 ease-in-out z-30 h-full overflow-hidden border-r border-gray-300 dark:border-gray-600"
@@ -625,7 +644,6 @@ export default function ProxyBuilderPage() {
           side="left"
         />
 
-        {/* Main Content Area */}
         <div className="flex-1 overflow-hidden relative h-full">
           <PageView
             getLoadingState={getLoadingState}
@@ -663,6 +681,7 @@ export default function ProxyBuilderPage() {
         </div>
       </div>
     </div>
-  );
+    <TwoSidedWizardMount />
+  </>);
 }
 

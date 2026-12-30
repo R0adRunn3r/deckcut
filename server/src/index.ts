@@ -5,48 +5,42 @@ import { fileURLToPath } from "url";
 import { archidektRouter } from "./routes/archidektRouter.js";
 import { moxfieldRouter } from "./routes/moxfieldRouter.js";
 import { imageRouter } from "./routes/imageRouter.js";
-import { streamRouter } from "./routes/streamRouter.js";
 import { mpcAutofillRouter } from "./routes/mpcAutofillRouter.js";
-import { scryfallRouter } from "./routes/scryfallRouter.js";
-import { tcgdexRouter } from "./routes/tcgdexRouter.js";
 import { shareRouter, cleanupExpiredShares } from "./routes/shareRouter.js";
+import { healthRouter } from "./routes/healthRouter.js";
+import { relayRouter } from "./routes/relayRouter.js";
+import { RELAY_RULES } from "../../shared/relay/rules.generated.js";
 import { initDatabase } from "./db/db.js";
-import { startImportScheduler } from "./services/importScheduler.js";
-import { initCatalogs } from "./utils/scryfallCatalog.js";
 
-// Initialize database (creates tables if needed)
 initDatabase();
 
-// Initialize Scryfall type catalogs (for t: prefix detection)
-initCatalogs();
-
-// Start import scheduler (triggers cold-start import if needed)
-startImportScheduler();
-
-// Run share cleanup on startup and schedule hourly
 cleanupExpiredShares();
 setInterval(() => cleanupExpiredShares(), 60 * 60 * 1000); // Every hour
 
-/**
- * Start the Express server on the specified port.
- * If port is 0, a random available port will be used.
- * @returns Promise resolving to the actual port the server is listening on
- */
+// The dev client, which calls this server directly only in `npm run electron:dev`
+const DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
+// The packaged desktop app's page is a file. A sandboxed frame of any site has the origin "null" too
+const DESKTOP_ORIGINS = ["null", "file://"];
+
+/** Port 0 picks a free port. Returns the actual port. */
 export function startServer(port: number = 3001): Promise<number> {
   const app = express();
   app.set('etag', false);
 
+  // Must be mounted before cors and compression: the relay sets its own CORS headers and streams its answers
+  const origins = process.env.APP_ORIGINS?.split(",").map((site) => site.trim().replace(/\/$/, "")).filter(Boolean);
+  app.use("/api/relay", relayRouter({ rules: RELAY_RULES, origins: origins?.length ? origins : "any" }));
+
   app.use(cors({
-    origin: (_, cb) => cb(null, true),
+    origin: [...DEV_ORIGINS, ...(process.versions.electron ? DESKTOP_ORIGINS : []), ...(origins ?? [])],
     methods: ["GET", "POST", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
     maxAge: 86400,
   }));
 
-  // Enable gzip compression for JSON responses (skip SSE which needs real-time streaming)
   app.use(compression({
     filter: (req, res) => {
-      // Don't compress SSE responses - they need real-time streaming
+      // Compression would buffer server-sent events
       if (res.getHeader('Content-Type')?.toString().includes('text/event-stream')) {
         return false;
       }
@@ -55,17 +49,16 @@ export function startServer(port: number = 3001): Promise<number> {
   }));
 
   app.use(express.json({ limit: "1mb" }));
+  app.use("/api/health", healthRouter);
   app.use("/api/archidekt", archidektRouter);
   app.use("/api/moxfield", moxfieldRouter);
   app.use("/api/cards/images", imageRouter);
-  app.use("/api/stream", streamRouter);
   app.use("/api/mpcfill", mpcAutofillRouter);
-  app.use("/api/scryfall", scryfallRouter);
-  app.use("/api/tcgdex", tcgdexRouter);
   app.use("/api/share", shareRouter);
 
-  return new Promise((resolve) => {
-    const server = app.listen(port, "0.0.0.0", () => {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, process.env.HOST || "127.0.0.1", (error) => {
+      if (error) return reject(error);
       const addr = server.address();
       const actualPort = typeof addr === "string" ? port : addr?.port || port;
       console.log(`Server listening on port ${actualPort}`);
@@ -74,14 +67,13 @@ export function startServer(port: number = 3001): Promise<number> {
   });
 }
 
-// Check if run directly (not imported by Electron)
+// Listen only when run directly: Electron imports this module and calls startServer itself
 const __filename = fileURLToPath(import.meta.url);
 if (process.argv[1] === __filename) {
   const PORT = Number(process.env.PORT || 3001);
   startServer(PORT);
 }
 
-// Graceful shutdown handler
 async function handleShutdown(signal: string): Promise<void> {
   console.log(`\n[Server] ${signal} received. Shutting down gracefully...`);
   try {

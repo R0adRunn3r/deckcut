@@ -10,16 +10,11 @@ export interface TabBarProps<T extends string = string> {
     tabs: TabItem<T>[];
     activeTab: T;
     onTabChange: (tab: T) => void;
-    /** Primary style for main navigation (larger, border-bottom) */
+    /** 'primary' for main navigation, 'secondary' (smaller) for sub-navigation */
     variant?: 'primary' | 'secondary';
     className?: string;
 }
 
-/**
- * Reusable tab bar component with primary and secondary variants.
- * Primary: Larger tabs with bottom border indicator (for main navigation)
- * Secondary: Smaller tabs with active background (for sub-navigation)
- */
 export function TabBar<T extends string = string>({
     tabs,
     activeTab,
@@ -44,20 +39,21 @@ export function TabBar<T extends string = string>({
                     : 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 border-x border-t border-gray-200 dark:border-gray-600 rounded-t-lg -mb-px';
 
                 const inactiveClasses = isPrimary
-                    ? 'border-b-2 border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-                    : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200';
+                    ? 'border-b-2 border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-300 dark:hover:text-gray-200'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-gray-300 dark:hover:text-gray-200';
 
                 return (
                     <button
                         key={tab.id}
                         type="button"
                         onClick={() => onTabChange(tab.id)}
-                        className={`${baseClasses} ${sizeClasses} ${isActive ? activeClasses : inactiveClasses} ${isPrimary ? 'truncate max-w-[250px]' : ''}`}
+                        className={`${baseClasses} ${sizeClasses} ${isActive ? activeClasses : inactiveClasses} ${isPrimary ? 'min-w-0 max-w-[250px] max-sm:min-w-16 max-sm:px-3' : ''}`}
                         title={isPrimary ? tab.label : undefined}
                         aria-label={`${tab.label} Tab`}
                     >
                         {tab.icon}
-                        {tab.label}
+                        {/* text-overflow has no effect on text directly inside a flex container, hence the span */}
+                        {isPrimary ? <span className="min-w-0 truncate">{tab.label}</span> : tab.label}
                     </button>
                 );
             })}

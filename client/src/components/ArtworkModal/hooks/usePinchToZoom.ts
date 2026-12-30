@@ -43,7 +43,7 @@ export function usePinchToZoom({
 
         const handleTouchMove = (e: TouchEvent) => {
             if (e.touches.length === 2) {
-                e.preventDefault(); // Prevent default browser zoom
+                e.preventDefault(); // no browser zoom
                 e.stopPropagation();
                 const currentDistance = getDistance(e.touches);
                 if (initialDistance > 0) {

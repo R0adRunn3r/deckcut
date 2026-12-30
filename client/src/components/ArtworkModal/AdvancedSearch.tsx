@@ -3,44 +3,56 @@ import { TextInput } from "flowbite-react";
 import { X, Filter } from "lucide-react";
 import type { UploadLibraryItem } from "@/helpers/uploadLibrary";
 
-import { ArtSourceToggle, ResponsiveModal, FloatingZoomPanel, CardArtContent } from "../common";
+import { ArtSourceToggle, ResponsiveModal, FloatingZoomPanel } from "../common";
+import { CardArtContent } from "../common/CardArtContent";
 import type { ArtSource } from "../common/ArtSourceToggle";
 import { useToastStore } from "@/store/toast";
 import { useZoomShortcuts } from "@/hooks/useZoomShortcuts";
 import { useArtworkModalStore } from "@/store/artworkModal";
-import { useSettingsStore } from "@/store/settings";
-import { getTcgConfig } from "@/config/tcgConfig";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/db";
+import { useSettingsStore } from "@/store/settings";
+import { gameModule } from "@/games/registry";
+import { projectGameOf } from "@/games/legacy";
+import { CATALOGUE_TAB, SECOND_TAB } from "@/games/artTabs";
+import { PictureNotice } from "../Games/PictureNotice";
+import type { GameId, Printing } from "@/games/types";
+import { ImageSource } from "@/types";
 
 interface AdvancedSearchProps {
     isOpen: boolean;
     onClose: () => void;
-    onSelectCard: (cardName: string, mpcImageUrl?: string, specificPrint?: { set: string; number: string }) => void;
+    onSelectCard: (cardName: string, mpcImageUrl?: string, specificPrint?: { set: string; number: string; ref?: string }) => void;
+    /** When given, called for the catalogue's results instead of onSelectCard, with the face its tile showed. */
+    onSelectPrinting?: (print: Printing, face: 0 | 1) => void;
     onUploadLibraryItemSelect?: (upload: UploadLibraryItem) => void;
     title?: string;
     keepOpenOnAdd?: boolean;
     initialSource?: ArtSource;
+    /** The game to search; the project's by default */
+    game?: GameId;
 }
 
 export function AdvancedSearch({
     isOpen,
     onClose,
     onSelectCard,
+    onSelectPrinting,
     onUploadLibraryItemSelect,
     title = "",
     keepOpenOnAdd = false,
-    initialSource = 'scryfall',
+    initialSource = CATALOGUE_TAB,
+    game,
 }: AdvancedSearchProps) {
     const [artSource, setArtSource] = useState<ArtSource>(() => initialSource);
     const [mpcFiltersCollapsed, setMpcFiltersCollapsed] = useState(false);
     const [activeFilterCount, setActiveFilterCount] = useState(0);
     const [query, setQuery] = useState('');
+    const projectGame = useSettingsStore((state) => projectGameOf(state));
+    const searchedGame = game ?? projectGame;
+    const secondSource = gameModule(searchedGame).sources[1];
     const cardZoom = useArtworkModalStore((state) => state.advancedSearchZoom);
     const setCardZoom = useArtworkModalStore((state) => state.setAdvancedSearchZoom);
-
-    const activeTcg = useSettingsStore((state) => state.activeTcg ?? 'mtg');
-    const tcgConfig = getTcgConfig(activeTcg);
 
     useZoomShortcuts({
         setZoom: setCardZoom,
@@ -49,7 +61,6 @@ export function AdvancedSearch({
         maxZoom: 5,
     });
 
-    // Reset state when modal closes
     useEffect(() => {
         if (!isOpen) {
             setArtSource(initialSource);
@@ -61,8 +72,8 @@ export function AdvancedSearch({
         setQuery('');
     };
 
-    const handleSelectCard = useCallback((cardName: string, imageUrl?: string, specificPrint?: { set: string; number: string }) => {
-        if (artSource === 'mpc' || artSource === 'upload-library') {
+    const handleSelectCard = useCallback((cardName: string, imageUrl?: string, specificPrint?: { set: string; number: string; ref?: string }) => {
+        if (artSource === SECOND_TAB || artSource === ImageSource.UploadLibrary) {
             onSelectCard(cardName, imageUrl || '');
         } else {
             onSelectCard(cardName, undefined, specificPrint);
@@ -76,14 +87,24 @@ export function AdvancedSearch({
         }
     }, [artSource, onSelectCard, keepOpenOnAdd, onClose]);
 
-    const handleSwitchToScryfall = useCallback(() => {
-        setArtSource('scryfall');
+    const handleSelectPrinting = useCallback((print: Printing, face: 0 | 1) => {
+        onSelectPrinting?.(print, face);
+
+        if (keepOpenOnAdd) {
+            useToastStore.getState().showSuccessToast(print.name);
+        } else {
+            handleClear();
+            onClose();
+        }
+    }, [onSelectPrinting, keepOpenOnAdd, onClose]);
+
+    const handleSwitchToCatalogue = useCallback(() => {
+        setArtSource(CATALOGUE_TAB);
     }, []);
 
     const hasUploadLibraryItems = useLiveQuery(() => db.user_images.count().then(c => c > 0), [], false);
     if (!isOpen) return null;
 
-    // Custom header/sidebar component for the modal
     const modalHeader = (
         <div className="landscape-sidebar-header border-b border-gray-200 dark:border-gray-600">
             <div className="landscape-sidebar-row">
@@ -91,20 +112,21 @@ export function AdvancedSearch({
                     {title}
                 </h3>
             </div>
-            {/* Spacer to push toggle to bottom on mobile landscape */}
             <div className="landscape-spacer" />
-            {/* Toggle in header - Mobile landscape only (portrait/desktop use footer) */}
-            {/* Order reversed for vertical mode since sideways-lr reads bottom-to-top */}
+            {/* Reversed order: the vertical text (sideways-lr) reads bottom to top */}
             <div className="landscape-only">
                 <ArtSourceToggle
                     value={artSource}
                     onChange={setArtSource}
                     showUploadLibrary={hasUploadLibraryItems}
+                    game={searchedGame}
                     vertical
                     reversed
                 />
             </div>
             <button
+                type="button"
+                aria-label="Close"
                 onClick={onClose}
                 className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors max-lg:landscape:order-first"
             >
@@ -119,14 +141,17 @@ export function AdvancedSearch({
             onClose={onClose}
             mobileLandscapeSidebar
             header={modalHeader}
+            label={title || "Search for a card"}
         >
             <div className="flex-1 flex flex-col overflow-hidden max-lg:landscape:overflow-auto min-h-0 relative bg-gray-50 dark:bg-gray-700">
-                {/* Unified card art content for both sources */}
                 <CardArtContent
+                    key={searchedGame}
+                    game={searchedGame}
                     artSource={artSource}
                     query={query}
                     cardSize={cardZoom}
                     onSelectCard={handleSelectCard}
+                    onSelectPrinting={onSelectPrinting ? handleSelectPrinting : undefined}
                     onUploadLibraryItemSelect={onUploadLibraryItemSelect ? (upload) => {
                         onUploadLibraryItemSelect(upload);
                         if (!keepOpenOnAdd) {
@@ -134,14 +159,13 @@ export function AdvancedSearch({
                             onClose();
                         }
                     } : undefined}
-                    onSwitchSource={handleSwitchToScryfall}
-                    autoSearch={artSource === 'mpc'}
+                    onSwitchSource={handleSwitchToCatalogue}
+                    autoSearch={artSource === SECOND_TAB}
                     filtersCollapsed={mpcFiltersCollapsed}
                     onFilterCountChange={setActiveFilterCount}
                     containerClassStyle="flex-1 h-full overflow-y-auto overflow-x-hidden scrollbar-hide"
                 />
 
-                {/* Floating Zoom Controls - Shared for both modes */}
                 <FloatingZoomPanel
                     zoom={cardZoom}
                     onZoomChange={setCardZoom}
@@ -151,30 +175,28 @@ export function AdvancedSearch({
                 />
             </div>
 
-            {/* Footer - always visible, but toggle is hidden on mobile landscape (uses header sidebar) */}
             <div className="mt-auto p-4 border-t border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 pb-safe shrink-0 z-20 flex flex-col gap-2">
-                {/* Source toggle - mobile portrait only (desktop has inline toggle, landscape has sidebar toggle) */}
+                {/* Mobile portrait only: desktop has it inline, landscape in the sidebar */}
                 <div className="lg:hidden max-lg:landscape:hidden">
                     <ArtSourceToggle
                         value={artSource}
                         onChange={setArtSource}
                         showUploadLibrary={hasUploadLibraryItems}
+                        game={searchedGame}
                         className="w-full"
                     />
                 </div>
 
-                {/* Controls row: toggle (desktop) + filter + search + add */}
                 <div className="flex gap-2 items-center">
-                    {/* Desktop: Toggle inline */}
                     <div className="hidden lg:flex items-center">
                         <ArtSourceToggle
                             value={artSource}
                             onChange={setArtSource}
                             showUploadLibrary={hasUploadLibraryItems}
+                            game={searchedGame}
                         />
                     </div>
 
-                    {/* Filter toggle button */}
                     <button
                         onClick={() => setMpcFiltersCollapsed(prev => !prev)}
                         className={`flex items-center justify-center h-10 w-10 rounded-lg border transition-colors ${mpcFiltersCollapsed
@@ -197,7 +219,7 @@ export function AdvancedSearch({
                         <TextInput
                             sizing="lg"
                             type="text"
-                            placeholder={artSource === 'upload-library' ? "Search my uploads..." : artSource === 'mpc' ? "Search MPC Autofill..." : "Search card name..."}
+                            placeholder={artSource === ImageSource.UploadLibrary ? "Search my uploads..." : artSource === SECOND_TAB && secondSource ? `Search ${secondSource.name}...` : "Search card name..."}
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
                             autoFocus
@@ -227,6 +249,9 @@ export function AdvancedSearch({
                     </div>
 
                 </div>
+
+                {/* The notice the picture source requires */}
+                {artSource === CATALOGUE_TAB && <PictureNotice game={searchedGame} />}
             </div>
         </ResponsiveModal>
     );

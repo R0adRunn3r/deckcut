@@ -1,21 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Checkbox, Label } from 'flowbite-react';
-import { ToggleButtonGroup, AutoTooltip } from './index';
+import { ToggleButtonGroup } from './ToggleButtonGroup';
+import { AutoTooltip } from './AutoTooltip';
 import { HelpCircle } from 'lucide-react';
 
-/**
- * Update channel selector for Electron app.
- * Only renders when running in Electron (window.electronAPI exists).
- * Allows users to switch between stable and latest update channels,
- * and to enable/disable automatic update checks.
- */
+/** Update settings of the desktop app; renders nothing outside Electron. */
 export function UpdateChannelSelector() {
     const [channel, setChannel] = useState<string>('latest');
     const [version, setVersion] = useState<string>('');
     const [isElectron, setIsElectron] = useState(false);
     const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(true);
 
-    // Check for Electron on mount
     useEffect(() => {
         const hasElectronAPI = typeof window !== 'undefined' &&
             window.electronAPI !== undefined &&
@@ -49,7 +44,6 @@ export function UpdateChannelSelector() {
             const success = await window.electronAPI!.setUpdateChannel(newChannel);
             if (success) {
                 setChannel(newChannel);
-                // Trigger update check with new channel
                 await window.electronAPI!.checkForUpdates();
             }
         } catch (e) {
@@ -68,14 +62,13 @@ export function UpdateChannelSelector() {
         }
     };
 
-    // Only render in Electron
     if (!isElectron) {
         return null;
     }
 
     const channelOptions = [
-        { id: 'latest', label: 'Latest', highlightColor: '#2563eb' }, // blue-600 (default)
-        { id: 'stable', label: 'Stable', highlightColor: '#16a34a' }, // green-600 (fallback)
+        { id: 'latest', label: 'Latest', highlightColor: '#d4401c' }, // brand-600
+        { id: 'stable', label: 'Stable', highlightColor: '#16a34a' }, // green-600
     ];
 
     const tooltipContent = channel === 'stable'
@@ -110,7 +103,7 @@ export function UpdateChannelSelector() {
             </div>
 
             <div className="flex items-center justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">
+                <span className="text-sm text-gray-600 dark:text-gray-300">
                     App Version
                 </span>
                 <span className="text-sm font-medium text-gray-800 dark:text-gray-200">

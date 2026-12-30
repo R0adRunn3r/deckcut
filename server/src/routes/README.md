@@ -1,116 +1,84 @@
 # Server API Routes
 
-## Architecture Overview
+## What the server is for
 
-The server has two routers that work together to fetch and serve card data:
+No game needs the server for its cards. The browser talks to each game's
+catalogue directly (`client/src/games`: Scryfall through
+`client/src/data/scryfall`, TCGdex through `client/src/games/pokemon`):
+list resolution, search, prints and sets, each with its own pacing, retries
+and IndexedDB cache. Card pictures load straight from the catalogues' hosts,
+and the built-in card backs are static files of the client
+(`client/public/cardbacks`).
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           Client Flow                                    │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  1. User imports deck text or searches for cards                        │
-│     ↓                                                                    │
-│  2. Client calls POST /api/stream/cards                                 │
-│     ↓                                                                    │
-│  3. streamRouter queries Scryfall API, returns JSON with image URLs     │
-│     { imageUrls: ["https://cards.scryfall.io/..."], colors, cmc, ... }  │
-│     ↓                                                                    │
-│  4. URLs stored in IndexedDB                                            │
-│     ↓                                                                    │
-│  5. WebGL workers need actual image bytes for processing                │
-│     ↓                                                                    │
-│  6. toProxied() wraps URL: /api/cards/images/proxy?url=...              │
-│     ↓                                                                    │
-│  7. imageRouter /proxy fetches, caches, and serves PNG bytes            │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+The server is optional. When it is reachable (Electron, the dev proxy, or a
+configured `VITE_API_BASE`), the client also offers:
 
-### Key Distinction
+| Feature | Routes |
+|---------|--------|
+| MPC Autofill search and images | `/api/mpcfill/*`, `/api/cards/images/mpc` |
+| Deck import from an Archidekt or Moxfield link | `/api/archidekt/*`, `/api/moxfield/*` |
+| Share Project | `/api/share` |
+| Images from hosts that block cross-origin reads | `/api/cards/images/proxy` |
+| Pictures and card data of the sources that do not answer browsers, when no public relay is configured | `/api/relay` |
 
-| Router | Returns | Purpose |
-|--------|---------|---------|
-| `streamRouter` | **JSON** (metadata + URL strings) | Card lookup from Scryfall API |
-| `imageRouter` | **Binary** (PNG/JPEG bytes) | Image caching + proxy layer |
+The client learns whether a server is there once at startup with
+`GET /api/health` (see `client/src/store/serverStatus.ts`).
+
+## Who can reach it
+
+| Variable | Meaning |
+|----------|---------|
+| `HOST` | Address to listen on. Default `127.0.0.1`: this computer only. The docker image sets `0.0.0.0` |
+| `PORT` | Default `3001` |
+| `APP_ORIGINS` | Origins of other sites whose pages may read the answers, separated by commas. The dev client and the desktop app are always accepted |
 
 ---
 
-## streamRouter (`/api/stream/`)
+## GET `/api/health`
 
-### POST `/cards`
-**Purpose:** Fetch card data + image URLs via Server-Sent Events (SSE)
+Returns `{ ok: true, service: "deckcut" }`. The client checks the body, so a
+static host that answers every path with `index.html` is not taken for a server.
 
-**Parameters:**
-```typescript
-{
-  cardQueries: Array<{ name: string; set?: string; number?: string }>;
-  language?: string;     // Default: "en"
-  cardArt?: "art" | "prints";  // Default: "art"
-}
-```
+---
 
-- `cardArt: "art"` → Fast batch lookup, returns 1 image per card (deck import)
-- `cardArt: "prints"` → Returns ALL prints progressively (ArtworkModal)
+## relayRouter (`/api/relay`)
 
-**SSE Events:**
-| Event | Mode | Description |
-|-------|------|-------------|
-| `handshake` | both | `{ total, cardArt }` |
-| `card-found` | art | Single card data with first image |
-| `print-found` | prints | Individual print (streamed progressively) |
-| `progress` | both | `{ processed, total }` |
-| `card-error` | both | `{ query, error }` |
-| `done` | both | Stream complete |
+### GET `/?url=<address, encoded>`
 
-**Client Usage:**
-- `UploadSection.tsx` → Deck text import (`cardArt: "art"`)
-- `ArtworkModal.tsx` → Get all prints (`cardArt: "prints"`)
-- `scryfallApi.ts` → `fetchCardWithPrints()` helper
+The same relay as the public one (`shared/relay/relay.ts`, see `relay/DEPLOY.md`),
+standing in for it on a person's own computer. It fetches only addresses that a
+rule of `shared/relay/rules.generated.ts` describes as a whole, and refuses
+everything else before it asks anyone. The rules are declared by the games' own
+modules and written there by `npm run relay:rules`; without such a game the
+file is empty and every address is refused.
+
+- Answers are kept in `server/data/relay`: for good where a source asks to be
+  asked once, otherwise for as long as its rule says
+- 600 requests a minute, 4 at a time to one host; a host that answers 403 or
+  429 is left alone for an hour
+- With `APP_ORIGINS` set, only pages of those sites may use it
+
+The client asks here when `VITE_RELAY_URL` is not set
+(`client/src/games/availability.ts`).
 
 ---
 
 ## imageRouter (`/api/cards/images/`)
 
 ### GET `/proxy`
-**Purpose:** Cache and proxy external images (Scryfall CDN)
 
-The browser/workers don't fetch Scryfall directly. Instead:
-1. `toProxied(url)` wraps URLs: `/api/cards/images/proxy?url=...`
-2. Server fetches once, caches to disk
-3. Subsequent requests served from cache
+Caches and serves images from hosts that do not allow cross-origin reads, so
+canvas and WebGL can use them. Scryfall and TCGdex images never come here: the
+client decides per URL in `client/src/helpers/imageUrl.ts`.
 
-**Features:**
-- Disk caching with LRU eviction (12GB max)
-- `imageFetchLimit`: 10 concurrent outbound fetches
-- `getWithRetry`: 2 retry attempts with exponential backoff
-- 1-year browser cache headers
-
-**Client Usage:**
-- `bleed.webgl.worker.ts` → Image processing
-- `pdf.worker.ts` → PDF export
-- `ExportImagesZip.ts` → ZIP export
-
----
+- Fetches only `http` and `https` addresses that resolve to public ones, on every
+  redirect too, and never through an HTTP proxy
+- Disk cache with LRU eviction (12 GB max)
+- 10 concurrent outbound fetches, 2 attempts with backoff
+- One-year browser cache headers
 
 ### GET `/mpc`
-**Purpose:** Cache and proxy Google Drive images (MPC XML imports)
 
-MPC Autofill stores images on Google Drive. This endpoint:
-1. Accepts a Google Drive file ID
-2. Tries multiple GDrive URL formats
-3. Caches successful downloads
-
-**Client Usage:** `Mpc.ts` → `getMpcImageUrl()`
-
----
-
-### POST `/enrich`
-**Purpose:** Batch fetch card metadata after MPC import
-
-MPC imports don't include card metadata (colors, cmc, type_line). This endpoint:
-1. Accepts up to 100 cards per request
-2. Uses Scryfall Collection API (75 cards/batch)
-3. Returns enriched metadata
-
-**Client Usage:** `useCardEnrichment.ts`
+Downloads MPC Autofill images from Google Drive (several URL forms, then the
+MPC Autofill CDN) and caches them. `size` is `small`, `large` or `full` (default). Used through `getMpcImageUrl()` in
+`client/src/helpers/mpc.ts`.

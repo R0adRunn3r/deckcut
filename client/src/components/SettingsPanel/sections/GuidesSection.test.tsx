@@ -88,6 +88,7 @@ vi.mock('../../common/StyledSlider', () => ({
 }));
 
 import { GuidesSection } from './GuidesSection';
+import { registrationMarkRects } from '@/helpers/pdf/pageLayout';
 
 describe('GuidesSection', () => {
     beforeEach(() => {
@@ -95,6 +96,7 @@ describe('GuidesSection', () => {
         mockState.perCardGuideStyle = 'corners';
         mockState.guidePlacement = 'outside';
         mockState.guideWidth = 1;
+        mockState.registrationMarksPortrait = false;
     });
 
     describe('rendering', () => {
@@ -124,6 +126,29 @@ describe('GuidesSection', () => {
             render(<GuidesSection />);
             expect(screen.getByText('Page Cut Guides')).toBeDefined();
             expect(screen.getByTestId('cutLineStyle')).toBeDefined();
+        });
+    });
+
+    describe('registration mark icons', () => {
+        it.each([
+            ['upright', true, 'bottom left'],
+            ['lying', false, 'top left'],
+        ])('puts the square of three marks where the %s sheet has it', (_what, portrait, corner) => {
+            mockState.registrationMarksPortrait = portrait;
+            const { container } = render(<GuidesSection />);
+            const icon = within(container).getByText('3-Point').closest('button')!.querySelector('svg')!;
+            const number = (el: Element, name: string) => Number(el.getAttribute(name));
+            const [, , width, height] = icon.getAttribute('viewBox')!.split(' ').map(Number);
+            const cornerOf = (x: number, y: number) => `${y < height / 2 ? 'top' : 'bottom'} ${x < width / 2 ? 'left' : 'right'}`;
+
+            const square = icon.querySelector('rect[fill="black"]')!;
+            const arms = Array.from(icon.querySelectorAll('path')).map((path) => path.getAttribute('d')!.match(/^M(\d+),(\d+)/)!.slice(1).map(Number));
+            expect(cornerOf(number(square, 'x'), number(square, 'y'))).toBe(corner);
+
+            const sheet = { width: 100, height: portrait ? 140 : 60 };
+            const marks = registrationMarkRects(sheet.width, sheet.height, '3', portrait);
+            const printed = new Set(marks.map((r) => `${r.y + r.h / 2 < sheet.height / 2 ? 'top' : 'bottom'} ${r.x + r.w / 2 < sheet.width / 2 ? 'left' : 'right'}`));
+            expect(new Set([corner, ...arms.map(([x, y]) => cornerOf(x, y))])).toEqual(printed);
         });
     });
 

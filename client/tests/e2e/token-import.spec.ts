@@ -1,9 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Token Import', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
-        await page.goto('/');
+        await openApp(page);
     });
 
     test('Add Associated Tokens button is disabled when no cards are present', async ({ page }) => {

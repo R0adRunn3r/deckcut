@@ -19,35 +19,22 @@ export interface MpcFilterState {
 }
 
 export interface MpcSearchResult {
-    /** Array of matched MPC cards */
     cards: MpcAutofillCard[];
-    /** Filtered array of matched MPC cards */
     filteredCards: MpcAutofillCard[];
-    /** Total number of cards matching the search before filtering */
+    /** Number of matches before filtering */
     totalCards: number;
-    /** Whether a fetch is currently in progress (initial search) */
     isLoading: boolean;
-    /** Whether a batch load is in progress (infinite scroll) */
-    isLoadingMore: boolean;
-    /** Whether more results can be loaded */
     hasMore: boolean;
-    /** Whether an error occurred during search */
     error: Error | null;
-    /** Whether at least one fetch has been performed */
     hasSearched: boolean;
-    /** The exact name that was last successfully searched or initialized */
     lastSearchedName: string;
-    /** Whether there are any results */
     hasResults: boolean;
-    /** Filter state and setters */
     filters: MpcFilterState;
-    /** Available sources from results */
+    /** Sources of the results and the favourites */
     sources: { name: string; hasResults: boolean }[];
-    /** Available tags from results */
+    /** Tags of the results and the favourites */
     tags: { name: string; hasResults: boolean }[];
-    /** Grouped results by source (when sortBy is 'source') */
     groupedBySource: Map<string, MpcAutofillCard[]> | null;
-    /** Filter handlers */
     setMinDpi: (dpi: number) => void;
     setSourceFilters: React.Dispatch<React.SetStateAction<Set<string>>>;
     setTagFilters: React.Dispatch<React.SetStateAction<Set<string>>>;
@@ -57,215 +44,169 @@ export interface MpcSearchResult {
     toggleTag: (tag: string) => void;
     toggleDpi: (dpi: number) => void;
     clearFilters: () => void;
-    /** Load the next batch of results */
-    loadMore: () => void;
-    /** Count of active filters */
     activeFilterCount: number;
 }
 
 export interface UseMpcSearchOptions {
-    /** Whether to auto-search on query change */
     autoSearch?: boolean;
-    /** Card data for auto-detecting token type (optional) */
+    /** For detecting tokens by type line */
     cardData?: { type_line?: string };
-    /** Override card type (CARD, TOKEN, CARDBACK) - if not set, auto-detects */
+    /** Detected when absent */
     cardType?: MpcCardType;
+    /** Name of the picture source, for error messages */
+    sourceName?: string;
+    /**
+     * Keep the previous results on screen until the next search is answered, so the list does not flash
+     * empty while typing. Turn off where the query is the card itself: another card's pictures are then never returned.
+     */
+    keepPrevious?: boolean;
 }
 
-/**
- * Hook for searching MPC Autofill cards with filtering and sorting.
- * Extracts search/filter logic from MpcArtContent for reuse.
- */
+/** Pause in typing before the source is asked */
+const SEARCH_PAUSE_MS = 500;
+
+interface MpcAnswer {
+    /** Card type and words searched for */
+    about: string;
+    /** `about` plus the kind of match */
+    question: string;
+    ids: string[];
+    cards: MpcAutofillCard[];
+    error: Error | null;
+}
+
+const NO_CARDS: MpcAutofillCard[] = [];
+const NO_IDS: string[] = [];
+
 export function useMpcSearch(
     query: string,
     options: UseMpcSearchOptions = {}
 ): MpcSearchResult {
-    const { autoSearch = true, cardData, cardType: overrideCardType } = options;
+    const { autoSearch = true, cardData, cardType: overrideCardType, sourceName, keepPrevious = true } = options;
 
-    // User Preferences store for favorites
     const preferences = useUserPreferencesStore(s => s.preferences);
     const favoriteMpcSources = useMemo(() => preferences?.favoriteMpcSources ?? [], [preferences?.favoriteMpcSources]);
     const favoriteMpcTags = useMemo(() => preferences?.favoriteMpcTags ?? [], [preferences?.favoriteMpcTags]);
     const favoriteMpcDpi = preferences?.favoriteMpcDpi ?? null;
     const favoriteMpcSort = preferences?.favoriteMpcSort ?? null;
 
-    // Settings for fuzzy search
     const mpcFuzzySearch = useSettingsStore(s => s.mpcFuzzySearch);
 
-    // Search state
-    const [cards, setCards] = useState<MpcAutofillCard[]>([]);
-    const [allIdentifiers, setAllIdentifiers] = useState<string[]>([]);
+    // Without words, all card backs can still be browsed. isCollision: both a card and a token have this name.
+    const isCardbackBrowse = !query?.trim() && overrideCardType === 'CARDBACK';
+    const typeLine = cardData?.type_line;
+    const wanted = useMemo(() => {
+        if (!isCardbackBrowse && !query?.trim()) return null;
+        const { query: words, cardType: detectedType } = buildMpcSearchParams(query, typeLine ? { type_line: typeLine } : undefined);
+        const cardType = overrideCardType ?? detectedType;
+        return { words, cardType, isCollision: TOKEN_TYPE_COLLISIONS.has(words.toLowerCase()) && cardType === 'CARD' };
+    }, [isCardbackBrowse, query, typeLine, overrideCardType]);
+    const about = wanted ? `${wanted.cardType}|${wanted.isCollision ? "both" : "one"}|${wanted.words}` : null;
+    const question = about !== null ? `${mpcFuzzySearch ? "fuzzy" : "exact"}|${about}` : null;
+
+    const [answer, setAnswer] = useState<MpcAnswer | null>(null);
     const [isLoading, setIsLoading] = useState(false);
-    const [hasSearched, setHasSearched] = useState(false);
-    const [error, setError] = useState<Error | null>(null);
+    const shown = answer && (answer.about === about || (keepPrevious && about !== null)) ? answer : null;
+    const cards = shown?.cards ?? NO_CARDS;
+    const allIdentifiers = shown?.ids ?? NO_IDS;
+    const error = shown?.error ?? null;
+    const hasSearched = shown !== null;
+    const hasMore = allIdentifiers.length > cards.length;
 
-    // Pagination/Infinite Scroll config
-    const cursorRef = useRef(0);
-    const hasMore = useMemo(() => allIdentifiers.length > cards.length, [allIdentifiers.length, cards.length]);
-
-    // Determined card type and browse mode
-    const isCardbackBrowse = useMemo(() => !query?.trim() && (overrideCardType === 'CARDBACK'), [query, overrideCardType]);
-
-    // Filter state
     const [minDpi, setMinDpi] = useState<number>(() => favoriteMpcDpi ?? 800);
     const [sourceFilters, setSourceFilters] = useState<Set<string>>(() => new Set(favoriteMpcSources));
     const [tagFilters, setTagFilters] = useState<Set<string>>(() => new Set(favoriteMpcTags));
     const [sortBy, setSortByInternal] = useState<"name" | "dpi" | "source">(() => favoriteMpcSort ?? "dpi");
-    // Default direction: ascending for name/source, descending for DPI
     const getDefaultSortDir = (sort: "name" | "dpi" | "source") => sort === "dpi" ? "desc" : "asc";
     const [sortDir, setSortDir] = useState<"asc" | "desc">(() => getDefaultSortDir(favoriteMpcSort ?? "dpi"));
 
-    // Wrapper for setSortBy that also updates direction to smart default
     const setSortBy = (sort: "name" | "dpi" | "source") => {
         setSortByInternal(sort);
         setSortDir(getDefaultSortDir(sort));
     };
 
-    // Refs for search deduplication
-    const lastSearchParams = useRef<{ name: string; fuzzy: boolean; cardType: MpcCardType; isCollision?: boolean } | null>(null);
     const lastSearchedName = useRef<string>("");
+    /** The question `answer` belongs to */
+    const answeredQuestion = useRef<string | null>(null);
 
-    // --- Search logic ---
-
-    const performSearch = useCallback(async () => {
-        if (!isCardbackBrowse && (!query || !query.trim())) return;
-
-        // Determine card type and collision status
-        const { query: searchQuery, cardType: detectedType } = buildMpcSearchParams(query, cardData);
-        const effectiveCardType = overrideCardType ?? detectedType;
-        const isCollision = TOKEN_TYPE_COLLISIONS.has(searchQuery.toLowerCase()) && effectiveCardType === 'CARD';
-
-        // Check deduplication
-        if (lastSearchParams.current?.name === searchQuery &&
-            lastSearchParams.current?.fuzzy === mpcFuzzySearch &&
-            lastSearchParams.current?.cardType === effectiveCardType &&
-            lastSearchParams.current?.isCollision === isCollision) return;
-
-        lastSearchParams.current = { name: searchQuery, fuzzy: mpcFuzzySearch, cardType: effectiveCardType, isCollision };
-        lastSearchedName.current = query;
-
-        setIsLoading(true);
-        setError(null);
-
-        try {
-            let ids: string[] = [];
-            let allBatchMap: Record<string, MpcAutofillCard> = {};
-
-            if (isCardbackBrowse) {
-                allBatchMap = await fetchPrebuiltCardbacks();
-                ids = Object.keys(allBatchMap);
-            } else if (isCollision) {
-                // Dual search: get both regular cards and tokens for collision names
-                const [cardIds, tokenIds] = await Promise.all([
-                    searchMpcIdentifiers(searchQuery, 'CARD', mpcFuzzySearch),
-                    searchMpcIdentifiers(searchQuery, 'TOKEN', mpcFuzzySearch),
-                ]);
-                ids = [...tokenIds, ...cardIds];
-            } else {
-                ids = await searchMpcIdentifiers(searchQuery, effectiveCardType, mpcFuzzySearch);
-            }
-
-            setAllIdentifiers(ids);
-            cursorRef.current = 0;
-
-            if (ids.length === 0) {
-                setCards([]);
-                return;
-            }
-
-            // Fetch ALL details immediately if not already fetched via prebuilt
-            if (!isCardbackBrowse) {
-                allBatchMap = await fetchMpcCardDetails(ids);
-            }
-
-            // Convert map to array and apply name parsing
-            const allCards = ids
-                .map(id => allBatchMap[id])
-                .filter(Boolean)
-                .map(card => ({
-                    ...card,
-                    name: parseMpcCardName(card.name, card.name)
-                }));
-
-            setCards(allCards);
-            cursorRef.current = ids.length;
-        } catch (err) {
-            console.error("MPC search error:", err);
-            setError(err instanceof Error ? err : new Error("Failed to search MPC Autofill"));
-            setCards([]);
-            setAllIdentifiers([]);
-        } finally {
-            setIsLoading(false);
-            setHasSearched(true);
-        }
-    }, [query, isCardbackBrowse, mpcFuzzySearch, cardData, overrideCardType]);
-
-    // Infinite scroll is now a no-op since we fetch everything upfront
-    // Keeping the function signature to avoid breaking components
-    const loadMore = useCallback(async () => {
-        return;
-    }, []);
-
-    // Auto-search effect
     useEffect(() => {
-        // When query is empty, only reset if autoSearch is enabled AND we haven't already reset
-        if (!query || !query.trim()) {
-            if (isCardbackBrowse) {
-                // Initial browse load for cardbacks
-                if (lastSearchedName.current !== "" || !hasSearched) {
-                    performSearch();
-                }
-                return;
-            }
-
-            if (autoSearch && lastSearchedName.current !== "") {
-                setIsLoading(false);
-                setCards([]);
-                setAllIdentifiers([]);
+        if (!wanted || !question || !about) {
+            if (autoSearch && answeredQuestion.current !== null) {
+                answeredQuestion.current = null;
                 lastSearchedName.current = "";
-                lastSearchParams.current = null;
+                setAnswer(null);
             }
             return;
         }
+        if (answeredQuestion.current === question) return;
+        // Same words, only the kind of match changed
+        const sameWords = !!answeredQuestion.current?.endsWith(`|${about}`);
+        if (!autoSearch && !isCardbackBrowse && !sameWords) return;
 
-        if (!autoSearch || query === lastSearchedName.current) return;
+        let left = false;
+        const ask = async (): Promise<{ ids: string[]; details: Record<string, MpcAutofillCard> }> => {
+            if (isCardbackBrowse) {
+                const details = await fetchPrebuiltCardbacks();
+                return { ids: Object.keys(details), details };
+            }
+            const ids = wanted.isCollision
+                ? (await Promise.all([
+                    searchMpcIdentifiers(wanted.words, 'TOKEN', mpcFuzzySearch),
+                    searchMpcIdentifiers(wanted.words, 'CARD', mpcFuzzySearch),
+                ])).flat()
+                : await searchMpcIdentifiers(wanted.words, wanted.cardType, mpcFuzzySearch);
+            return { ids, details: left || ids.length === 0 ? {} : await fetchMpcCardDetails(ids) };
+        };
+        const search = async () => {
+            setIsLoading(true);
+            const found: MpcAnswer = { about, question, ids: NO_IDS, cards: NO_CARDS, error: null };
+            try {
+                const { ids, details } = await ask();
+                found.ids = ids;
+                found.cards = ids
+                    .map(id => details[id])
+                    .filter(Boolean)
+                    .map(card => ({ ...card, name: parseMpcCardName(card.name, card.name) }));
+            } catch (err) {
+                if (!left) console.error("MPC search error:", err);
+                found.error = err instanceof Error ? err : new Error(sourceName ? `Failed to search ${sourceName}` : "The search failed");
+            }
+            if (left) return;
+            answeredQuestion.current = question;
+            lastSearchedName.current = query;
+            setAnswer(found);
+            setIsLoading(false);
+        };
 
-        const timeoutId = setTimeout(() => {
-            performSearch();
-        }, 500);
+        // The pause is only for words still being typed
+        const timer = isCardbackBrowse || sameWords ? undefined : setTimeout(() => void search(), SEARCH_PAUSE_MS);
+        if (timer === undefined) void search();
+        return () => {
+            left = true;
+            clearTimeout(timer);
+            setIsLoading(false);
+        };
+        // `wanted` and `query` are covered by `question`
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [question, autoSearch]);
 
-        return () => clearTimeout(timeoutId);
-    }, [autoSearch, query, isCardbackBrowse, hasSearched, performSearch]);
-
-    // Re-search when fuzzy toggle changes
-    useEffect(() => {
-        if (!hasSearched || !query || (query !== lastSearchedName.current && !isCardbackBrowse)) return;
-        if (lastSearchParams.current?.fuzzy === mpcFuzzySearch) return;
-        performSearch();
-    }, [mpcFuzzySearch, hasSearched, query, isCardbackBrowse, performSearch]);
-
-    // Filtered results
     const filteredCards = useMemo(() => {
         let filtered = cards;
 
-        // Filter by DPI
         if (minDpi > 0) {
             filtered = filtered.filter(c => (c.dpi || 0) >= minDpi);
         }
 
-        // Filter by source
         if (sourceFilters.size > 0) {
             filtered = filtered.filter(c => sourceFilters.has(c.sourceName));
         }
 
-        // Filter by tags
         if (tagFilters.size > 0) {
             filtered = filtered.filter(c =>
                 c.tags?.some(tag => tagFilters.has(tag))
             );
         }
 
-        // Sort
         filtered = [...filtered].sort((a, b) => {
             let cmp = 0;
             if (sortBy === "dpi") {
@@ -278,12 +219,11 @@ export function useMpcSearch(
             return sortDir === "asc" ? cmp : -cmp;
         });
 
-        // Note: Pin-to-top sorting is now done in CardArtContent for consistency with Scryfall
+        // Favourites are pinned to the top in CardArtContent
 
         return filtered;
     }, [cards, minDpi, sourceFilters, tagFilters, sortBy, sortDir]);
 
-    // Available sources
     const sources = useMemo(() => {
         const sourcesInResults = new Set(cards.map(c => c.sourceName));
         const allSources = new Set([...sourcesInResults, ...favoriteMpcSources]);
@@ -298,7 +238,6 @@ export function useMpcSearch(
             });
     }, [cards, favoriteMpcSources]);
 
-    // Available tags
     const tags = useMemo(() => {
         const tagsInResults = new Set(cards.flatMap(c => c.tags || []));
         const allTags = new Set([...tagsInResults, ...favoriteMpcTags]);
@@ -313,7 +252,7 @@ export function useMpcSearch(
             });
     }, [cards, favoriteMpcTags]);
 
-    // Grouped by source - always computed so it's available when groupBySource is toggled on
+    // Always computed, so it is ready when grouping is switched on
     const groupedBySource = useMemo(() => {
         const groups = new Map<string, MpcAutofillCard[]>();
         for (const card of filteredCards) {
@@ -324,7 +263,6 @@ export function useMpcSearch(
         return groups;
     }, [filteredCards]);
 
-    // Filter handlers
     const toggleSource = useCallback((source: string) => {
         setSourceFilters(prev => {
             const next = new Set(prev);
@@ -350,12 +288,11 @@ export function useMpcSearch(
     }, []);
 
     const clearFilters = useCallback(() => {
-        setMinDpi(0); // 0 = "Any" DPI
+        setMinDpi(0); // any DPI
         setSourceFilters(new Set());
         setTagFilters(new Set());
     }, []);
 
-    // Active filter count
     const activeFilterCount = useMemo(() => {
         let count = 0;
         if (sourceFilters.size > 0) count += sourceFilters.size;
@@ -370,7 +307,6 @@ export function useMpcSearch(
         filteredCards,
         totalCards: allIdentifiers.length,
         isLoading,
-        isLoadingMore: false,
         hasMore,
         error,
         hasSearched,
@@ -396,7 +332,6 @@ export function useMpcSearch(
         toggleTag,
         toggleDpi,
         clearFilters,
-        loadMore,
         activeFilterCount,
     };
 }

@@ -1,9 +1,6 @@
 import type { CardOverrides } from '../../../shared/types';
 
-/**
- * Fast hash for overrides comparison (djb2 algorithm).
- * Used to precompute a hash for memo comparison instead of JSON.stringify on every render.
- */
+/** djb2 hash, precomputed so that memo comparisons do not call JSON.stringify on every render. */
 export function hashOverrides(overrides: CardOverrides | undefined): string {
     if (!overrides) return '';
     const str = JSON.stringify(overrides);

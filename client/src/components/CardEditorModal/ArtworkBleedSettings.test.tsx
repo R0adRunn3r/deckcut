@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { ImageSource } from '../../../../shared/types';
 import * as matchers from '@testing-library/jest-dom/matchers';
@@ -8,7 +8,7 @@ import { useArtworkModalStore } from '@/store/artworkModal';
 import { useSettingsStore } from '@/store/settings';
 import { useSelectionStore } from '@/store/selection';
 import { useCardEditorModalStore } from '@/store/cardEditorModal';
-import { undoableUpdateCardBleedSettings } from '@/helpers/undoableActions';
+import { undoableUpdateCardBleedFill, undoableUpdateCardBleedSettings } from '@/helpers/undoableActions';
 import { getHasBuiltInBleed } from '@/helpers/imageSpecs';
 import { db } from '@/db';
 import type { Mock } from 'vitest';
@@ -41,13 +41,17 @@ interface MockBleedModeControlProps {
     amount?: number;
     onAmountChange: (amount: number) => void;
     defaultLabel?: string;
+    manualLabel?: string;
+    noneLabel?: string;
+    showNone?: boolean;
 }
 
 vi.mock('./BleedModeControl', () => ({
-    BleedModeControl: ({ mode, onModeChange, amount, onAmountChange, defaultLabel }: MockBleedModeControlProps) => (
+    BleedModeControl: ({ mode, onModeChange, amount, onAmountChange, defaultLabel, manualLabel, noneLabel, showNone = true }: MockBleedModeControlProps) => (
         <div data-testid="bleed-mode-control">
             <div data-testid="mode-display">{mode}</div>
             <div data-testid="default-label">{defaultLabel}</div>
+            <div data-testid="option-labels">{[defaultLabel, manualLabel, showNone ? noneLabel : null].filter(Boolean).join(' / ')}</div>
             <button onClick={() => onModeChange('default')}>Set Default</button>
             <button onClick={() => onModeChange('manual')}>Set Manual</button>
             <button onClick={() => onModeChange('none')}>Set None</button>
@@ -125,17 +129,30 @@ describe('ArtworkBleedSettings', () => {
     });
 
     describe('Front Face', () => {
-        it('renders bleed settings for front face', () => {
+        it('renders bleed settings for front face, in the same words as the project\'s Bleed section', () => {
             render(<ArtworkBleedSettings selectedFace="front" />);
-            expect(screen.getByText('Bleed Settings')).toBeInTheDocument();
-            expect(screen.getByText('Built-in Bleed')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: 'Bleed for this card' })).toBeInTheDocument();
+            expect(screen.getByText("What you set here replaces the project's bleed for this card.")).toBeInTheDocument();
+            const builtIn = screen.getByLabelText('Bleed built into the image');
+            expect(builtIn).toHaveAccessibleDescription('Tick it when the picture already runs past the cut, as print-ready files do.');
+            expect(screen.getByRole('heading', { name: 'Bleed width' })).toBeInTheDocument();
+            expect(screen.getByTestId('option-labels')).toHaveTextContent('Same as the project / A different width / No bleed');
         });
 
         it('initializes with default values when card has no specific settings', () => {
             render(<ArtworkBleedSettings selectedFace="front" />);
             expect(screen.getByTestId('mode-display')).toHaveTextContent('default');
-            // Default target mode label should show global setting
-            expect(screen.getByTestId('default-label')).toHaveTextContent('Global Bleed Width');
+            expect(screen.getByTestId('default-label')).toHaveTextContent('Same as the project');
+            // What "same as the project" means for this kind of image
+            expect(screen.getByText(/the width the project sets for images without bleed/)).toBeInTheDocument();
+        });
+
+        it('says when the settings apply to several selected cards', () => {
+            (useSelectionStore as unknown as Mock).mockImplementation((selector) => selector({ selectedCards: new Set(['front-uuid', 'front-uuid-2']) }));
+            render(<ArtworkBleedSettings selectedFace="front" />);
+            expect(screen.getByText("What you set here replaces the project's bleed for the 2 selected cards.")).toBeInTheDocument();
+            // Said once, not again beside the bleed type
+            expect(screen.queryByText('Changes apply to the 2 selected cards.')).not.toBeInTheDocument();
         });
 
         it('initializes with manual values when card has specific settings', async () => {
@@ -160,7 +177,7 @@ describe('ArtworkBleedSettings', () => {
 
             await waitFor(() => {
                 // Check source amount initialization
-                expect(screen.getByLabelText('Built-in Bleed')).toBeChecked();
+                expect(screen.getByLabelText('Bleed built into the image')).toBeChecked();
             });
         });
 
@@ -181,36 +198,35 @@ describe('ArtworkBleedSettings', () => {
             render(<ArtworkBleedSettings selectedFace="front" />);
 
             await waitFor(() => {
-                expect(screen.getByLabelText('Built-in Bleed')).toBeChecked();
+                expect(screen.getByLabelText('Bleed built into the image')).toBeChecked();
             });
 
             expect(getHasBuiltInBleed).toHaveBeenCalledWith(persistedCard);
         });
 
-        it('toggling Built-in Bleed shows/hides source controls', () => {
+        it('toggling "Bleed built into the image" shows/hides the amount already in the image', () => {
             render(<ArtworkBleedSettings selectedFace="front" />);
-            const checkbox = screen.getByLabelText('Built-in Bleed');
+            const checkbox = screen.getByLabelText('Bleed built into the image');
 
             // Should start unchecked (mock reset in beforeEach)
             expect(checkbox).not.toBeChecked();
-
-            const defaultLabels = screen.queryAllByText('Use Type Default');
-            // With no built-in bleed, source control is hidden, target might show "Use Global..."
-            // The specific text "Use Type Default" appears in Source control default label
-            expect(defaultLabels.length).toBe(0);
+            expect(screen.queryByRole('heading', { name: 'Bleed already in the image' })).not.toBeInTheDocument();
 
             fireEvent.click(checkbox);
             expect(checkbox).toBeChecked();
 
-            // Now it should show (Source and potential Target default label update)
-            expect(screen.getAllByText('Use Type Default').length).toBeGreaterThan(0);
+            expect(screen.getByRole('heading', { name: 'Bleed already in the image' })).toBeInTheDocument();
+            expect(screen.getAllByTestId('option-labels')[0]).toHaveTextContent('Same as the project / A different amount');
+            expect(screen.getByText(/Set 0 mm to ignore it/)).toBeInTheDocument();
+            // The width's "same as the project" now means the setting for images with bleed built in
+            expect(screen.getByText(/the width the project sets for images with bleed built in/)).toBeInTheDocument();
         });
 
         it('saves changes correctly', async () => {
             render(<ArtworkBleedSettings selectedFace="front" />);
 
             // Enable built-in bleed
-            fireEvent.click(screen.getByLabelText('Built-in Bleed'));
+            fireEvent.click(screen.getByLabelText('Bleed built into the image'));
 
             // Set Target to None
             const noneBtns = screen.getAllByText('Set None');
@@ -244,6 +260,20 @@ describe('ArtworkBleedSettings', () => {
         });
     });
 
+    describe('Bleed type', () => {
+        it('shows the card as stored now, not the copy the modal opened with', async () => {
+            (db.cards.get as Mock).mockImplementation((id) => {
+                if (id === 'front-uuid') return Promise.resolve({ ...defaultFrontCard, bleedFill: 'mirror' });
+                if (id === 'back-uuid') return Promise.resolve(defaultBackCard);
+                return Promise.resolve(undefined);
+            });
+            render(<ArtworkBleedSettings selectedFace="front" />);
+            const group = screen.getByRole('radiogroup', { name: 'Bleed type' });
+            expect(within(group).getByRole('radio', { name: /^Follow the project/ })).toBeChecked();
+            await waitFor(() => expect(within(group).getByRole('radio', { name: /^Mirror/ })).toBeChecked());
+        });
+    });
+
     describe('Back Face', () => {
         it('shows warning if no linked back card', async () => {
             // Mock no linked back
@@ -257,7 +287,8 @@ describe('ArtworkBleedSettings', () => {
             render(<ArtworkBleedSettings selectedFace="back" />);
 
             await waitFor(() => {
-                expect(screen.getByText(/No back card selected/)).toBeInTheDocument();
+                expect(screen.getByText('No back yet')).toBeInTheDocument();
+                expect(screen.getByText('Choose a back in the Artwork tab, then set its bleed here.')).toBeInTheDocument();
             });
         });
 
@@ -265,7 +296,7 @@ describe('ArtworkBleedSettings', () => {
             render(<ArtworkBleedSettings selectedFace="back" />);
 
             await waitFor(() => {
-                expect(screen.getByLabelText('Same as front')).toBeInTheDocument();
+                expect(screen.getByLabelText('Same as the front')).toBeInTheDocument();
             });
         });
 
@@ -279,7 +310,7 @@ describe('ArtworkBleedSettings', () => {
             render(<ArtworkBleedSettings selectedFace="back" />);
 
             await waitFor(() => {
-                expect(screen.getByLabelText('Same as front')).not.toBeChecked();
+                expect(screen.getByLabelText('Same as the front')).not.toBeChecked();
             });
         });
 
@@ -287,8 +318,8 @@ describe('ArtworkBleedSettings', () => {
             render(<ArtworkBleedSettings selectedFace="back" />);
 
             await waitFor(() => {
-                expect(screen.getByLabelText('Same as front')).toBeChecked();
-                expect(screen.queryByText('Bleed Settings')).not.toBeInTheDocument();
+                expect(screen.getByLabelText('Same as the front')).toBeChecked();
+                expect(screen.queryByText('Bleed for this card')).not.toBeInTheDocument();
             });
         });
 
@@ -304,13 +335,9 @@ describe('ArtworkBleedSettings', () => {
 
             render(<ArtworkBleedSettings selectedFace="back" />);
 
-            await waitFor(() => expect(screen.getByLabelText('Same as front')).toBeInTheDocument());
-
-            // Ensure it's checked (it might default to false if we didn't match the mock back card, 
-            // checking logic: front is none, back is default -> diff -> checked=false)
-            // Force check it just in case
-            const checkbox = screen.getByLabelText('Same as front') as HTMLInputElement;
-            if (!checkbox.checked) fireEvent.click(checkbox);
+            // Front is "none", back is default: they differ, so "Same as the front" settles unchecked
+            await waitFor(() => expect(screen.getByLabelText('Same as the front')).not.toBeChecked());
+            fireEvent.click(screen.getByLabelText('Same as the front'));
 
 
 
@@ -324,15 +351,28 @@ describe('ArtworkBleedSettings', () => {
             });
         });
 
+        it('"Same as front" copies the front\'s bleed type and colour to the back', async () => {
+            const frontCard = { ...defaultFrontCard, bleedFill: 'mirror' as const, bleedFillColor: '#204060' };
+            (useArtworkModalStore as unknown as Mock).mockImplementation((selector) => selector({ card: frontCard, closeModal: mockCloseModal }));
+
+            render(<ArtworkBleedSettings selectedFace="back" />);
+            await waitFor(() => expect(screen.getByLabelText('Same as the front')).not.toBeChecked());
+            fireEvent.click(screen.getByLabelText('Same as the front'));
+
+            await waitFor(() => {
+                expect(undoableUpdateCardBleedFill).toHaveBeenCalledWith(['back-uuid'], { bleedFill: 'mirror', bleedFillColor: '#204060' });
+            });
+        });
+
         it('saves independent settings for back card when unchecked', async () => {
             render(<ArtworkBleedSettings selectedFace="back" />);
 
-            await waitFor(() => expect(screen.getByLabelText('Same as front')).toBeInTheDocument());
+            await waitFor(() => expect(screen.getByLabelText('Same as the front')).toBeInTheDocument());
 
-            fireEvent.click(screen.getByLabelText('Same as front')); // Uncheck
+            fireEvent.click(screen.getByLabelText('Same as the front')); // Uncheck
 
             // Should now see settings
-            expect(screen.getByText('Bleed Settings')).toBeInTheDocument();
+            expect(screen.getByText('Bleed for this card')).toBeInTheDocument();
 
             // Change something
             const setNoneBtns = screen.getAllByText('Set None');
@@ -380,10 +420,10 @@ describe('ArtworkBleedSettings', () => {
 
             render(<ArtworkBleedSettings selectedFace="back" />);
 
-            await waitFor(() => expect(screen.getByLabelText('Same as front')).toBeInTheDocument());
+            await waitFor(() => expect(screen.getByLabelText('Same as the front')).toBeInTheDocument());
 
             // Uncheck same as front to set explicit settings
-            fireEvent.click(screen.getByLabelText('Same as front'));
+            fireEvent.click(screen.getByLabelText('Same as the front'));
 
 
 

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Star } from "lucide-react";
-import { MultiSelectDropdown } from "..";
+import { SelectDropdown as MultiSelectDropdown } from "../SelectDropdown";
 
 export interface SourceItem {
     name: string;

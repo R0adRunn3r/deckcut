@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -9,11 +10,11 @@ const __dirname = path.dirname(__filename);
 test.describe('ZIP Export Custom', () => {
     test('should download a non-empty ZIP file for custom uploads', async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky with downloads in this environment');
-        await page.goto('/');
+        await openApp(page);
 
         // Upload a custom image via unified input
         const fileInput = page.locator('input#upload-images-unified');
-        await fileInput.setInputFiles(path.join(__dirname, '../fixtures/irenicus.png'));
+        await fileInput.setInputFiles(path.join(__dirname, '../fixtures/harbor-watch.png'));
 
         // Wait for card to appear
         await expect(page.locator('[data-dnd-sortable-item]')).toHaveCount(1, { timeout: 30000 });

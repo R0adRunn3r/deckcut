@@ -7,6 +7,7 @@ import {
     type SpriteData,
 } from './cardFilterUtils';
 import { type CardOverrides, DarkenMode } from '../../../../shared/types';
+import { DEFAULT_RENDER_PARAMS } from '../CardCanvas/types';
 
 // Mock performance.now
 vi.stubGlobal('performance', { now: () => 5000 });
@@ -127,6 +128,14 @@ describe('cardFilterUtils', () => {
             expect(mockFilter.saturation).toBe(1);
             expect(mockFilter.holoEffect).toBe('none');
             expect(mockFilter.textureResolution).toEqual(textureSize);
+        });
+
+        it('draws a value the card does not store as the card editor and the export do', () => {
+            applyAdjustmentFilter(mockFilter as never, { holoEffect: 'stars' }, textureSize, holoAnimation);
+
+            const { textureResolution: _, ...drawn } = mockFilter;
+            const expected = Object.fromEntries(Object.keys(drawn).map((key) => [key, DEFAULT_RENDER_PARAMS[key as keyof typeof DEFAULT_RENDER_PARAMS]]));
+            expect(drawn).toEqual({ ...expected, holoEffect: 'stars' });
         });
 
         it('should apply card overrides', () => {

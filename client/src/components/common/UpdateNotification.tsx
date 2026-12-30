@@ -32,12 +32,11 @@ export const UpdateNotification: React.FC = () => {
         setShow(false);
     };
 
-    // Determine styling based on status
     const getConfig = () => {
         switch (status) {
             case 'available':
                 return {
-                    bg: 'bg-blue-600',
+                    bg: 'bg-gray-700',
                     icon: <Download className="h-4 w-4 shrink-0" />,
                     message: 'Update available! Downloading...',
                 };

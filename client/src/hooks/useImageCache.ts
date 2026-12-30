@@ -3,9 +3,6 @@ import type { Image } from "../db";
 import { DarkenMode } from '../../../shared/types';
 import type { CardOption } from "../../../shared/types";
 
-/**
- * Select the appropriate display blob based on darken mode.
- */
 function selectDisplayBlob(img: Image, darkenMode: DarkenMode): Blob | undefined {
     switch (darkenMode) {
         case DarkenMode.None:
@@ -21,11 +18,7 @@ function selectDisplayBlob(img: Image, darkenMode: DarkenMode): Blob | undefined
     }
 }
 
-/**
- * Hook to manage object URLs for processed images with caching and revocation.
- * Supports per-card darkenMode overrides - cards with specific overrides will use
- * their override, otherwise falls back to global darkenMode.
- */
+/** Object URLs of the processed images. A card's darkenMode override wins over the global one. */
 export function useImageCache(
     images: Image[],
     darkenMode: DarkenMode,
@@ -35,11 +28,8 @@ export function useImageCache(
     const revocationQueueRef = useRef<string[]>([]);
     const prevResultRef = useRef<Record<string, string>>({});
 
-    // Build a map from imageId to card for quick lookup
-    // Also create a version key from overrides to detect changes
     const overridesVersion = useMemo(() => {
         if (!cards) return '';
-        // Create a simple hash from all card darkenMode overrides
         return cards.map(c => `${c.imageId}:${c.overrides?.darkenMode ?? ''}`).join('|');
     }, [cards]);
 
@@ -65,7 +55,6 @@ export function useImageCache(
         let hasChanges = false;
 
         images.forEach((img) => {
-            // Check for per-card darkenMode override
             const card = cardsByImageId.get(img.id);
             const effectiveDarkenMode = card?.overrides?.darkenMode ?? darkenMode;
             const selectedBlob = selectDisplayBlob(img, effectiveDarkenMode);
@@ -74,12 +63,9 @@ export function useImageCache(
                 usedIds.add(img.id);
 
                 const cached = currentCache.get(img.id);
-                // Compare by size AND mode since a card's override may have changed
                 if (cached && cached.blob.size === selectedBlob.size && cached.mode === effectiveDarkenMode) {
-                    // Blob size and mode unchanged, reuse existing URL
                     urls[img.id] = cached.url;
                 } else {
-                    // New or changed blob - this is a real change
                     if (cached) {
                         revocationQueueRef.current.push(cached.url);
                     }
@@ -91,7 +77,6 @@ export function useImageCache(
             }
         });
 
-        // Clean up removed images
         for (const [id, cached] of currentCache.entries()) {
             if (!usedIds.has(id)) {
                 revocationQueueRef.current.push(cached.url);
@@ -100,7 +85,7 @@ export function useImageCache(
             }
         }
 
-        // Only return a new object reference if something actually changed
+        // Keep the same object when nothing changed, to avoid re-renders
         const prevUrls = prevResultRef.current;
         if (!hasChanges && Object.keys(urls).length === Object.keys(prevUrls).length) {
             let allSame = true;
@@ -120,7 +105,7 @@ export function useImageCache(
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [images, darkenMode, cardsByImageId, overridesVersion]);
 
-    // Process revocation queue after render
+    // Revoked with a delay, since images on screen may still be loading the old URL
     useEffect(() => {
         const queue = revocationQueueRef.current;
         if (queue.length > 0) {
@@ -133,7 +118,6 @@ export function useImageCache(
         }
     });
 
-    // Cleanup on unmount
     useEffect(() => {
         const cache = urlCacheRef.current;
         return () => {

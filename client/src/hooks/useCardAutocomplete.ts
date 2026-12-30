@@ -4,10 +4,7 @@ interface UseCardAutocompleteProps {
     onSelect: (value: string) => void;
 }
 
-/**
- * Hook for managing card search input state and keyboard navigation.
- * Does NOT perform any API fetching - that's handled by useScryfallPreview.
- */
+/** Input state and keyboard navigation of a card search. Fetches nothing. */
 export function useCardAutocomplete({ onSelect }: UseCardAutocompleteProps) {
     const [query, setQuery] = useState("");
     const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
@@ -24,10 +21,6 @@ export function useCardAutocomplete({ onSelect }: UseCardAutocompleteProps) {
         setHoveredIndex(null);
     }, []);
 
-    /**
-     * Creates a keyboard handler for arrow/enter navigation.
-     * @param itemCount - Total number of items to navigate through
-     */
     const createKeyDownHandler = useCallback((itemCount: number) => {
         return (e: React.KeyboardEvent) => {
             if (e.key === "Escape") {
@@ -49,7 +42,6 @@ export function useCardAutocomplete({ onSelect }: UseCardAutocompleteProps) {
             } else if (e.key === "Enter") {
                 e.preventDefault();
                 e.stopPropagation();
-                // Callback with trimmed query
                 const trimmed = query.trim();
                 if (trimmed) {
                     onSelect(trimmed);
@@ -58,13 +50,11 @@ export function useCardAutocomplete({ onSelect }: UseCardAutocompleteProps) {
         };
     }, [query, onSelect]);
 
-    // Legacy handleKeyDown that doesn't know about item count
-    // Components should use createKeyDownHandler instead
+    // Knows no item count, so arrow keys do nothing: prefer createKeyDownHandler
     const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
         createKeyDownHandler(0)(e);
     }, [createKeyDownHandler]);
 
-    // Click outside handler
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
             if (

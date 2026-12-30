@@ -1,6 +1,3 @@
-/**
- * DarkenSection - Darken pixels settings for print optimization
- */
 import { useSettingsStore } from "@/store/settings";
 import type { DarkenMode } from "../../../../../shared/types";
 import { Label, Select, Checkbox } from "flowbite-react";
@@ -8,6 +5,7 @@ import { StyledSlider } from "@/components/common/StyledSlider";
 import '@/components/CardEditorModal/CardEditorModal.css';
 
 import { DEFAULT_RENDER_PARAMS } from "@/components/CardCanvas";
+import { useMpcOptionsVisible } from "@/hooks/useMpcOptionsVisible";
 
 export function DarkenSection() {
     const darkenMode = useSettingsStore((state) => state.darkenMode);
@@ -30,6 +28,9 @@ export function DarkenSection() {
     const setDarkenApplyToUploads = useSettingsStore((state) => state.setDarkenApplyToUploads);
     const darkenApplyToCardbacks = useSettingsStore((state) => state.darkenApplyToCardbacks);
     const setDarkenApplyToCardbacks = useSettingsStore((state) => state.setDarkenApplyToCardbacks);
+
+    // MPC Autofill needs the server: offered only with one, or when the project already has MPC cards
+    const showMpcTarget = useMpcOptionsVisible();
 
     const showContrastMode = darkenMode === 'contrast-edges' || darkenMode === 'contrast-full';
 
@@ -58,19 +59,21 @@ export function DarkenSection() {
                         onChange={(e) => setDarkenApplyToScryfall(e.target.checked)}
                     />
                     <Label htmlFor="darken-target-scryfall" className="cursor-pointer text-xs">
-                        Scryfall
+                        Catalogue pictures
                     </Label>
                 </div>
-                <div className="flex items-center gap-2">
-                    <Checkbox
-                        id="darken-target-mpc"
-                        checked={darkenApplyToMpc}
-                        onChange={(e) => setDarkenApplyToMpc(e.target.checked)}
-                    />
-                    <Label htmlFor="darken-target-mpc" className="cursor-pointer text-xs">
-                        MPC Autofill
-                    </Label>
-                </div>
+                {showMpcTarget && (
+                    <div className="flex items-center gap-2">
+                        <Checkbox
+                            id="darken-target-mpc"
+                            checked={darkenApplyToMpc}
+                            onChange={(e) => setDarkenApplyToMpc(e.target.checked)}
+                        />
+                        <Label htmlFor="darken-target-mpc" className="cursor-pointer text-xs">
+                            Community pictures
+                        </Label>
+                    </div>
+                )}
                 <div className="flex items-center gap-2">
                     <Checkbox
                         id="darken-target-uploads"
@@ -93,7 +96,6 @@ export function DarkenSection() {
                 </div>
             </div>
 
-            {/* Darken settings sliders - shown when mode is not 'none' */}
             {darkenMode !== 'none' && (
                 <div className="flex flex-col gap-3">
                     <StyledSlider
@@ -108,7 +110,6 @@ export function DarkenSection() {
                         defaultValue={1.0}
                     />
 
-                    {/* Edge Width - only shown for contrast-edges */}
                     {darkenMode === 'contrast-edges' && (
                         <StyledSlider
                             label="Edge Width"
@@ -123,7 +124,6 @@ export function DarkenSection() {
                         />
                     )}
 
-                    {/* Auto Detect checkbox - only for contrast modes */}
                     {showContrastMode && (
                         <div className="flex items-center gap-2">
                             <Checkbox
@@ -137,7 +137,6 @@ export function DarkenSection() {
                         </div>
                     )}
 
-                    {/* Contrast/Brightness sliders - hidden when Auto Detect is checked (for contrast modes) */}
                     {(!showContrastMode || !darkenAutoDetect) && (
                         <>
                             <StyledSlider

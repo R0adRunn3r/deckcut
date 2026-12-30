@@ -2,8 +2,10 @@ import { Checkbox } from "flowbite-react";
 import { db } from "@/db";
 import { useSelectionStore } from "@/store/selection";
 import { undoableChangeCardback } from "@/helpers/undoableActions";
+import { faceKey, newChoice } from "./choiceOrder";
 import type { CardOption } from "../../../../shared/types";
 import { getAllCardbacks } from "@/helpers/cardbackLibrary";
+import { followsDefaultCardback } from "@/helpers/defaultCardback";
 import { useLiveQuery } from "dexie-react-hooks";
 
 export interface DefaultCardbackCheckboxProps {
@@ -12,10 +14,7 @@ export interface DefaultCardbackCheckboxProps {
     defaultCardbackId: string;
 }
 
-/**
- * Checkbox for toggling whether a card uses the default cardback.
- * When checked, switches to default cardback. When unchecked, just removes the flag.
- */
+/** Unchecking keeps the current back: the card only stops following the default one. */
 export function DefaultCardbackCheckbox({
     linkedBackCard,
     modalCard,
@@ -31,6 +30,9 @@ export function DefaultCardbackCheckbox({
             if (!cardbackOptions) return;
             const defaultCb = cardbackOptions.find(cb => cb.id === defaultCardbackId);
             if (!defaultCb) return;
+            const choice = newChoice(
+                isMultiSelect ? Array.from(selectedCards, uuid => faceKey(uuid, "back")) : modalCard ? [faceKey(modalCard.uuid, "back")] : [],
+            );
 
             let frontCardUuids: string[];
             if (isMultiSelect) {
@@ -49,25 +51,10 @@ export function DefaultCardbackCheckbox({
                 frontCardUuids,
                 defaultCardbackId,
                 defaultCb.name,
-                defaultCb.hasBuiltInBleed ?? false
+                defaultCb.hasBuiltInBleed ?? false,
+                { usesDefault: true, stillWanted: (uuid) => choice.stands(faceKey(uuid, "back")) },
             );
 
-            // Bulk update all back cards to use default cardback
-            const frontCards = await db.cards.bulkGet(frontCardUuids);
-            const backCardUuids = frontCards
-                .filter((c): c is CardOption => c !== undefined && c.linkedBackId !== undefined)
-                .map(c => c.linkedBackId!);
-
-            if (backCardUuids.length > 0) {
-                await db.cards.bulkUpdate(
-                    backCardUuids.map(uuid => ({
-                        key: uuid,
-                        changes: { usesDefaultCardback: true },
-                    }))
-                );
-            }
-
-            // Auto-flip card to show the back face
             if (modalCard?.uuid) {
                 useSelectionStore.getState().setFlipped([modalCard.uuid], true);
             }
@@ -75,7 +62,6 @@ export function DefaultCardbackCheckbox({
             if (isMultiSelect) {
                 const selectedUuids = Array.from(selectedCards);
                 const cards = await db.cards.bulkGet(selectedUuids);
-                // Collect back card UUIDs for bulk update
                 const backCardUuids = cards
                     .filter((c): c is CardOption => c !== undefined && !c.linkedFrontId && c.linkedBackId !== undefined)
                     .map(c => c.linkedBackId!);
@@ -98,7 +84,7 @@ export function DefaultCardbackCheckbox({
         <label htmlFor="use-default-cardback" className="flex items-center gap-2 cursor-pointer">
             <Checkbox
                 id="use-default-cardback"
-                checked={linkedBackCard.usesDefaultCardback ?? false}
+                checked={followsDefaultCardback(linkedBackCard, defaultCardbackId)}
                 onChange={(e) => handleChange(e.target.checked)}
                 className="size-5"
             />

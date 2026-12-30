@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, type Mock } from "vitest";
 import { ImageSource } from '../../../shared/types';
 import { useCardsStore } from "./cards";
 import { db } from "../db";
+import { usePdfExportStore } from "./pdfExport";
 
 // Mock the db
 vi.mock("../db", () => ({
@@ -57,5 +58,17 @@ describe("useCardsStore", () => {
     // Now clears by projectId, so we check where().equals().delete() chain
     expect(db.cards.where).toHaveBeenCalledWith("projectId");
     expect(db.images.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the outcome of the last export behind, but not an export that is running", async () => {
+    const exports = usePdfExportStore.getState();
+    exports.setState({ status: "failed", message: "The disk is full" });
+    await useCardsStore.getState().clearAllCardsAndImages();
+    expect(usePdfExportStore.getState().state).toEqual({ status: "idle" });
+
+    exports.setState({ status: "running", progress: null, startedAt: 1 });
+    await useCardsStore.getState().clearAllCardsAndImages();
+    expect(usePdfExportStore.getState().state.status).toBe("running");
+    exports.setState({ status: "idle" });
   });
 });

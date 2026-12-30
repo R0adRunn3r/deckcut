@@ -1,10 +1,7 @@
 import type { CardOption } from "../../../shared/types";
 import { extractMpcIdentifierFromImageId } from "./mpcAutofillApi";
 
-/**
- * Builds an MPC Autofill-compatible XML from cards.
- * Only includes cards that have MPC identifiers.
- */
+/** An MPC Autofill order with the cards that have an MPC identifier; empty string when none has. */
 export function buildMpcXml(cards: CardOption[], defaultCardbackId?: string): string {
     const cardMap = new Map(cards.map(c => [c.uuid, c]));
 
@@ -79,9 +76,6 @@ export function buildMpcXml(cards: CardOption[], defaultCardbackId?: string): st
     return xmlLines.join('\n');
 }
 
-/**
- * Escapes special XML characters.
- */
 function escapeXml(str: string): string {
     return str
         .replace(/&/g, '&amp;')
@@ -91,9 +85,7 @@ function escapeXml(str: string): string {
         .replace(/'/g, '&apos;');
 }
 
-/**
- * Downloads the XML as a file.
- */
+/** Returns false when there is nothing to export. */
 export function downloadMpcXml(cards: CardOption[], filename?: string, defaultCardbackId?: string) {
     const xml = buildMpcXml(cards, defaultCardbackId);
     if (!xml) {

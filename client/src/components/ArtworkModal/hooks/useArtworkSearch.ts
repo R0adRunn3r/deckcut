@@ -1,65 +1,69 @@
 import { useState, useCallback } from "react";
-import type { ScryfallCard } from "../../../../../shared/types";
-import { fetchCardWithPrints, fetchCardBySetAndNumber } from "@/helpers/scryfallApi";
+import type { CardOption } from "../../../../../shared/types";
+import { gameModule } from "@/games/registry";
+import type { GameId, Printing } from "@/games/types";
+import { useSettingsStore } from "@/store/settings";
 import { debugLog } from "@/helpers/debug";
-import type { ArtSource } from "../../common/ArtSourceToggle";
+import { faceKey, newGuess, type Choice } from "../choiceOrder";
 
-interface UseArtworkSearchProps {
-    artSource: ArtSource;
+/** A printing about to replace a card's picture, shown for that card while it is applied. */
+export interface ArtPreview {
+    cardUuid: string;
+    print: Printing;
+    face: 0 | 1;
+    /** Set when the printing is an automatic guess, which gives way to any choice by the user */
+    guess?: Choice;
 }
 
-export function useArtworkSearch({ artSource }: UseArtworkSearchProps) {
+/** The preview of a card's replacement, and the automatic guess for a card whose lookup failed. */
+export function useArtworkSearch() {
     const [isSearching, setIsSearching] = useState(false);
-    const [previewCardData, setPreviewCardData] = useState<ScryfallCard | null>(null);
+    const [preview, setPreview] = useState<ArtPreview | null>(null);
 
-    const handleSearch = useCallback(
-        async (
-            name: string,
-            exact: boolean = false,
-            specificPrint?: { set: string; number: string }
-        ) => {
-            if (!name && !specificPrint) return;
-            debugLog("[ArtworkModal] handleSearch:", {
-                name,
-                exact,
-                specificPrint,
-                artSource,
+    const showPreview = useCallback((cardUuid: string, print: Printing, face: 0 | 1 = 0) => {
+        setPreview({ cardUuid, print, face });
+    }, []);
+
+    const clearPreview = useCallback((cardUuid: string) => {
+        setPreview((shown) => (shown?.cardUuid === cardUuid ? null : shown));
+    }, []);
+
+    /**
+     * Asks the card's game what an unknown name most likely means and previews the answer.
+     * Does nothing when the user has made a choice for the card, before or during the lookup.
+     */
+    const guessCard = useCallback(async (card: Pick<CardOption, "uuid" | "name">, game: GameId) => {
+        const catalogue = gameModule(game).catalogue;
+        if (!card.name || !catalogue?.closest) return;
+        const front = faceKey(card.uuid, "front");
+        const guess = newGuess(front);
+        if (!guess) return;
+        debugLog("[ArtworkModal] guessCard:", { name: card.name, game });
+        setIsSearching(true);
+        try {
+            const print = await catalogue.closest(card.name, {
+                lang: useSettingsStore.getState().globalLanguage ?? "en",
+                options: {},
+                preferredSets: [],
             });
-            setIsSearching(true);
-            try {
-                let cardWithPrints: ScryfallCard | null = null;
-                if (specificPrint) {
-                    cardWithPrints = await fetchCardBySetAndNumber(
-                        specificPrint.set,
-                        specificPrint.number
-                    );
-                } else {
-                    cardWithPrints = await fetchCardWithPrints(name, exact, true);
-                }
-                debugLog("[ArtworkModal] handleSearch result:", {
-                    name: cardWithPrints?.name,
-                    imageUrlsCount: cardWithPrints?.imageUrls?.length,
-                    printsCount: cardWithPrints?.prints?.length,
-                    firstImageUrl: cardWithPrints?.imageUrls?.[0]?.substring(0, 80),
-                });
-                if (cardWithPrints) {
-                    setPreviewCardData(cardWithPrints);
-                } else {
-                    debugLog("No cards found for query:", name);
-                }
-            } catch (e) {
-                debugLog("Search failed:", e);
-            } finally {
-                setIsSearching(false);
+            if (!print) {
+                debugLog("No cards found for query:", card.name);
+            } else if (guess.stands(front)) {
+                setPreview({ cardUuid: card.uuid, print, face: 0, guess });
             }
-        },
-        [artSource]
-    );
+        } catch (e) {
+            debugLog("Search failed:", e);
+        } finally {
+            setIsSearching(false);
+        }
+    }, []);
 
     return {
         isSearching,
-        previewCardData,
-        setPreviewCardData,
-        handleSearch,
+        preview,
+        setPreview,
+        showPreview,
+        clearPreview,
+        guessCard,
     };
 }

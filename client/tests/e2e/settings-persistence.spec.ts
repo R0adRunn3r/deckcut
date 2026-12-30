@@ -1,8 +1,10 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 test.describe('Settings Persistence', () => {
+    // Settings are saved one second after the last change; a reload within that second writes them first.
     test('should persist column count after reload', async ({ page }) => {
-        await page.goto('/');
+        await openApp(page);
 
         // Open Layout Settings if not already visible (assuming it might be in an accordion or similar)
         // Based on previous context, there is a LayoutSettings component.

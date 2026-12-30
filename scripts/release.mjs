@@ -1,24 +1,22 @@
 #!/usr/bin/env node
 /**
- * Release script for Proxxied
  * Usage:
- *   npm run release              # Bump patch and release stable
- *   npm run release -- --beta    # Bump patch and release as beta
- *   npm run release -- --minor   # Bump minor version
- *   npm run release -- --major   # Bump major version
- *   npm run release -- 1.0.0     # Release specific version
- *   npm run release -- 1.0.0 --beta  # Release as 1.0.0-beta.1
- *   npm run release -- --dry-run # Preview without making changes
- *   npm run release -- --revert  # Revert the latest release (delete tag)
- *   npm run release -- --revert v1.0.0  # Revert specific release
- *   npm run release -- --skip-validation  # Skip build/lint validation
+ *   npm run release                       # Suggest a bump from the commits and ask
+ *   npm run release -- --patch            # Bump patch version
+ *   npm run release -- --minor            # Bump minor version
+ *   npm run release -- --major            # Bump major version
+ *   npm run release -- 1.0.0              # Release a specific version
+ *   npm run release -- --dry-run          # Preview without making changes
+ *   npm run release -- --revert           # Delete the latest tag and its GitHub release
+ *   npm run release -- --revert v1.0.0    # Same, for a specific release
+ *   npm run release -- --promote-stable   # Promote the latest release to the stable channel
+ *   npm run release -- --skip-validation  # Skip build and lint
  */
 
 import { execSync, spawn } from 'child_process';
 import { readFileSync, writeFileSync } from 'fs';
 import { createInterface } from 'readline';
 
-// Colors
 const RED = '\x1b[31m';
 const GREEN = '\x1b[32m';
 const YELLOW = '\x1b[33m';
@@ -31,7 +29,6 @@ const success = (msg) => console.log(`${GREEN}✓${NC}  ${msg}`);
 const warn = (msg) => console.log(`${YELLOW}⚠${NC}  ${msg}`);
 const error = (msg) => { console.log(`${RED}✗${NC}  ${msg}`); process.exit(1); };
 
-// Parse arguments
 const args = process.argv.slice(2);
 const isPatch = args.includes('--patch');
 const isMinor = args.includes('--minor');
@@ -41,11 +38,9 @@ const isRevert = args.includes('--revert');
 const isPromoteStable = args.includes('--promote-stable');
 const skipValidation = args.includes('--skip-validation');
 
-// Check for explicit version (non-flag argument, also matches v1.0.0 format)
 const explicitVersion = args.find(arg => !arg.startsWith('--') && /^v?\d+\.\d+\.\d+/.test(arg));
 
-// Helper to run shell commands
-// throwOnError: if true, throws instead of calling error() - use inside try-catch blocks
+// A failed command exits the process, unless throwOnError (for try blocks) or ignoreError is set
 const run = (cmd, options = {}) => {
     try {
         const result = execSync(cmd, { encoding: 'utf8', stdio: options.silent ? 'pipe' : 'inherit', ...options });
@@ -61,7 +56,6 @@ const run = (cmd, options = {}) => {
     }
 };
 
-// Helper to prompt user
 const prompt = (question) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     return new Promise((resolve) => {
@@ -72,7 +66,6 @@ const prompt = (question) => {
     });
 };
 
-// Helper to prompt for multi-line input
 const promptMultiLine = (question) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     return new Promise((resolve) => {
@@ -96,13 +89,12 @@ const promptMultiLine = (question) => {
     });
 };
 
-// Helper to get GitHub repo slug (owner/repo) from git remote
+// "owner/repo" from the origin remote
 const getGitHubRepoSlug = () => {
     const remote = run('git remote get-url origin', { silent: true, ignoreError: true });
     if (!remote) return null;
 
-    // Handle SSH format: git@github.com:user/repo.git
-    // Handle HTTPS format: https://github.com/user/repo.git
+    // git@github.com:user/repo.git or https://github.com/user/repo.git
     let match = remote.match(/github\.com[:/](.+?)(?:\.git)?$/);
     if (match) {
         return match[1].replace(/\.git$/, '');
@@ -110,19 +102,17 @@ const getGitHubRepoSlug = () => {
     return null;
 };
 
-// Helper to get full GitHub repo URL from git remote
 const getGitHubRepoUrl = () => {
     const slug = getGitHubRepoSlug();
     return slug ? `https://github.com/${slug}` : null;
 };
 
-// Validate semver format
 const isValidSemver = (version) => {
     const semverRegex = /^v?\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$/;
     return semverRegex.test(version);
 };
 
-// Check if tag exists locally or remotely
+// Returns 'local', 'remote' or false
 const tagExists = (tag) => {
     const localTag = run(`git tag -l "${tag}"`, { silent: true });
     if (localTag) return 'local';
@@ -133,13 +123,11 @@ const tagExists = (tag) => {
     return false;
 };
 
-// Check network connectivity to GitHub
 const checkConnectivity = () => {
     const result = run('git ls-remote --exit-code origin HEAD', { silent: true, ignoreError: true });
     return result !== '';
 };
 
-// Check gh CLI authentication
 const checkGhAuth = () => {
     const ghAvailable = run('which gh', { silent: true, ignoreError: true });
     if (!ghAvailable) return { available: false, authenticated: false };
@@ -149,7 +137,6 @@ const checkGhAuth = () => {
     return { available: true, authenticated };
 };
 
-// Run pre-release validation (build + lint)
 const runValidation = () => {
     info('Running pre-release validation...');
     console.log('');
@@ -166,16 +153,15 @@ const runValidation = () => {
     success('Pre-release validation complete!');
 };
 
-// Get commits since last release for changelog
 const getCommitsSinceLastRelease = () => {
     const lastReleaseCommit = run('git log --grep="^chore: bump version" -1 --format="%H"', { silent: true, ignoreError: true });
     const range = lastReleaseCommit ? `${lastReleaseCommit}..HEAD` : 'HEAD';
-    // Use --no-color to prevent ANSI codes from breaking regex parsing
+    // ANSI codes would break the regular expressions in analyzeCommits
     const commits = run(`git log ${range} --oneline --no-color`, { silent: true, ignoreError: true });
     return { lastReleaseCommit, commits: commits || '' };
 };
 
-// Analyze commits for conventional commit prefixes to suggest bump type
+// Suggests a bump type from conventional commit prefixes
 const analyzeCommits = (commits) => {
     if (!commits) return { suggested: 'minor', reason: 'no commits found', counts: {} };
 
@@ -183,31 +169,26 @@ const analyzeCommits = (commits) => {
     const counts = { major: 0, minor: 0, patch: 0 };
     let hasBreakingChange = false;
 
-    // Regex patterns - allow optional prefix like [TESTING] or similar before type
+    // The type may follow a prefix such as [TESTING]
     const featPattern = /(?:^|\]\s*)feat(\(.+\))?:/i;
     const patchPattern = /(?:^|\]\s*)(fix|refactor|chore|docs|style|test|perf|ci|build)(\(.+\))?:/i;
 
     for (const line of lines) {
-        // Remove commit hash prefix
         const message = line.replace(/^[a-f0-9]+\s+/, '');
 
-        // Check for explicit major release
         if (/release:major/i.test(message)) {
             hasBreakingChange = true;
             counts.major++;
         }
-        // Check for features
         else if (featPattern.test(message)) {
             counts.minor++;
         }
-        // Check for fixes and other patch-level changes
         else if (patchPattern.test(message)) {
             counts.patch++;
         }
     }
 
-    // Determine suggested bump type
-    let suggested = 'minor'; // Default to minor
+    let suggested = 'minor';
     let reason = 'default (no conventional commits detected)';
 
     if (hasBreakingChange || counts.major > 0) {
@@ -223,8 +204,8 @@ const analyzeCommits = (commits) => {
 
     return { suggested, reason, counts };
 };
-// Start release notes generation in background (returns a promise)
-// Uses npx to run gemini-cli since the 'gemini' alias isn't available in spawned shells
+
+// Resolves to null when Gemini CLI fails or times out
 const startReleaseNotesGeneration = (commits, version) => {
     const promptText = `Generate release notes for version ${version}. Output ONLY the formatted notes - no introduction, no "Here are the notes", just the categorized bullet points. Use markdown headers (###) for categories like Features, Fixes, etc. Be concise.\n\nCommits:\n${commits}`;
     const escapedPrompt = promptText.replace(/"/g, '\\"');
@@ -233,12 +214,11 @@ const startReleaseNotesGeneration = (commits, version) => {
         let output = '';
         let resolved = false;
 
-        // Use npx to run gemini-cli directly (alias won't work in spawned shell)
+        // A 'gemini' shell alias is not available in a spawned shell
         const child = spawn('sh', ['-c', `echo "${escapedPrompt}" | npx --yes https://github.com/google-gemini/gemini-cli`], {
             stdio: ['pipe', 'pipe', 'pipe']
         });
 
-        // 2 minute timeout
         const timeout = setTimeout(() => {
             if (!resolved) {
                 resolved = true;
@@ -274,7 +254,6 @@ const startReleaseNotesGeneration = (commits, version) => {
     });
 };
 
-// Interactive changelog prompt (accepts optional pre-started gemini promise)
 const getInteractiveChangelog = async (newVersion, geminiPromise = null) => {
     const { lastReleaseCommit, commits } = getCommitsSinceLastRelease();
 
@@ -290,11 +269,9 @@ const getInteractiveChangelog = async (newVersion, geminiPromise = null) => {
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     console.log('');
 
-    // Try to get AI-generated notes (if commits exist)
     if (commits) {
         info('Generating release notes with Gemini CLI...');
 
-        // Use pre-started promise or start fresh
         const notesPromise = geminiPromise || startReleaseNotesGeneration(commits, newVersion);
         const notes = await notesPromise;
 
@@ -317,14 +294,12 @@ const getInteractiveChangelog = async (newVersion, geminiPromise = null) => {
                 info('Skipping release notes');
                 return '';
             }
-            // Any other input skips notes
             return '';
         } else {
             info('Gemini CLI not available or failed - falling back to manual');
         }
     }
 
-    // Fallback to manual entry
     const addNotes = await prompt('Add release notes manually? [Y/n]: ');
     if (addNotes !== 'n') {
         return await promptMultiLine('Enter your release notes:');
@@ -335,16 +310,14 @@ const getInteractiveChangelog = async (newVersion, geminiPromise = null) => {
 
 async function main() {
     console.log('');
-    info('Proxxied Release Script');
+    info('Deckcut Release Script');
     console.log('');
 
-    // Check for uncommitted changes
     const status = run('git status --porcelain', { silent: true });
     if (status) {
         error('Working directory has uncommitted changes. Please commit or stash them first.');
     }
 
-    // Check branch
     const branch = run('git branch --show-current', { silent: true });
     if (branch !== 'main') {
         warn(`You're on branch '${branch}', not 'main'.`);
@@ -352,21 +325,18 @@ async function main() {
         if (answer === 'n') process.exit(0);
     }
 
-    // Check network connectivity
     info('Checking network connectivity...');
     if (!checkConnectivity()) {
         error('Cannot reach GitHub. Check your internet connection.');
     }
     success('Connected to GitHub');
 
-    // Check gh CLI authentication
     const ghStatus = checkGhAuth();
     if (ghStatus.available && !ghStatus.authenticated) {
         warn('gh CLI not authenticated. GitHub Release creation may require manual setup.');
         warn('Run: gh auth login');
     }
 
-    // Pull latest (only on main, skip on feature branches)
     if (branch === 'main') {
         info('Pulling latest changes...');
         run('git pull --rebase');
@@ -374,11 +344,9 @@ async function main() {
         info('Skipping git pull on feature branch (no upstream tracking assumed)');
     }
 
-    // Handle revert mode
     if (isRevert) {
         let tagToRevert = explicitVersion;
 
-        // If no version specified, find the latest tag
         if (!tagToRevert) {
             const latestTag = run('git describe --tags --abbrev=0', { silent: true, ignoreError: true });
             if (!latestTag) {
@@ -387,12 +355,10 @@ async function main() {
             tagToRevert = latestTag;
         }
 
-        // Ensure tag has v prefix
         if (!tagToRevert.startsWith('v')) {
             tagToRevert = `v${tagToRevert}`;
         }
 
-        // Verify tag exists
         const exists = tagExists(tagToRevert);
         if (!exists) {
             error(`Tag ${tagToRevert} does not exist`);
@@ -425,12 +391,10 @@ async function main() {
         info(`Deleting remote tag ${tagToRevert}...`);
         run(`git push origin --delete "${tagToRevert}"`, { silent: true, ignoreError: true });
 
-        // Try to delete GitHub Release using gh CLI
         const repoSlug = getGitHubRepoSlug();
 
         if (ghStatus.available && ghStatus.authenticated && repoSlug) {
             info(`Deleting GitHub Release ${tagToRevert}...`);
-            // gh release delete returns empty string on success
             run(`gh release delete "${tagToRevert}" --repo "${repoSlug}" --yes 2>/dev/null`, { silent: true, ignoreError: true });
             success(`GitHub Release ${tagToRevert} deleted (if it existed)`);
         } else if (!ghStatus.available) {
@@ -445,7 +409,6 @@ async function main() {
         process.exit(0);
     }
 
-    // Handle promote-stable mode
     if (isPromoteStable) {
         console.log('');
         console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
@@ -462,7 +425,6 @@ async function main() {
             error('gh CLI must be installed and authenticated. Run: gh auth login');
         }
 
-        // Get latest release
         const latestTag = run('gh release list --limit 1 --json tagName -q ".[0].tagName"', { silent: true, ignoreError: true });
         if (!latestTag) {
             error('No releases found to promote.');
@@ -493,17 +455,15 @@ async function main() {
         process.exit(0);
     }
 
-    // Validate explicit version format
     if (explicitVersion && !isValidSemver(explicitVersion)) {
         error(`Invalid version format: ${explicitVersion}. Expected: X.Y.Z or X.Y.Z-prerelease`);
     }
 
-    // Get current version from package.json
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
     let currentVersion = pkg.version;
     info(`package.json version: ${currentVersion}`);
 
-    // Determine if highest remote tag is newer than package.json
+    // package.json can be behind the remote tags: the higher version is the base
     const remoteTagsOut = run('git ls-remote --tags origin "v*"', { silent: true, ignoreError: true });
     if (remoteTagsOut) {
         const tagLines = remoteTagsOut.split('\n');
@@ -515,7 +475,6 @@ async function main() {
             .filter(Boolean);
 
         if (semverTags.length > 0) {
-            // Sort conceptually by version components
             semverTags.sort((a, b) => {
                 const [aMajor, aMinor, aPatch] = a.split('.').map(Number);
                 const [bMajor, bMinor, bPatch] = b.split('.').map(Number);
@@ -534,7 +493,6 @@ async function main() {
             else if (tMajor === pMajor && tMinor === pMinor && tPatch > pPatch) useTag = true;
 
             if (useTag) {
-                // Highest remote tag is newer, use it as currentVersion
                 info(`Highest remote tag (v${highestTag}) is higher than package.json (${currentVersion}). Using tag as base.`);
                 currentVersion = highestTag;
             }
@@ -543,19 +501,12 @@ async function main() {
 
     info(`Base version for bump: ${currentVersion}`);
 
-    // Calculate new version
     let newVersion;
     let bumpType = 'explicit';
 
     if (explicitVersion) {
-        // Use explicit version (may already include prerelease suffix)
-        newVersion = explicitVersion.replace(/^v/, ''); // Remove v prefix if present
-        // Check if it's already a prerelease version - use as-is
-        // No automatic beta suffix addition (deprecated)
+        newVersion = explicitVersion.replace(/^v/, '');
     } else {
-        // No explicit version - analyze commits and prompt for bump type
-
-        // Parse current version first
         const versionMatch = currentVersion.match(/^(\d+)\.(\d+)\.(\d+)(-.*)?$/);
         if (!versionMatch) {
             error(`Cannot parse current version: ${currentVersion}`);
@@ -563,18 +514,15 @@ async function main() {
 
         let [, major, minor, patch] = versionMatch.map(Number);
 
-        // Check if user specified bump type via flag
-        if (isMajor || isMinor) {
-            bumpType = isMajor ? 'major' : 'minor';
+        if (isMajor || isMinor || isPatch) {
+            bumpType = isMajor ? 'major' : isMinor ? 'minor' : 'patch';
         } else {
-            // Analyze commits for semantic versioning suggestion
             const { commits: analysisCommits } = getCommitsSinceLastRelease();
             const analysis = analyzeCommits(analysisCommits);
 
             console.log('');
             info(`Commit analysis: ${analysis.reason}`);
 
-            // Build the prompt with the suggested option bolded (capital letter)
             const majorOpt = analysis.suggested === 'major' ? `${YELLOW}[M]ajor${NC}` : '[m]ajor';
             const minorOpt = analysis.suggested === 'minor' ? `${YELLOW}m[I]nor${NC}` : 'm[i]nor';
             const patchOpt = analysis.suggested === 'patch' ? `${YELLOW}[P]atch${NC}` : '[p]atch';
@@ -584,12 +532,10 @@ async function main() {
             if (bumpAnswer === 'm' || bumpAnswer === 'M') {
                 bumpType = 'major';
             } else if (bumpAnswer === 'i' || bumpAnswer === 'I' || bumpAnswer === '') {
-                // Default to suggested if empty, or 'i' for minor
                 bumpType = bumpAnswer === '' ? analysis.suggested : 'minor';
             } else if (bumpAnswer === 'p' || bumpAnswer === 'P') {
                 bumpType = 'patch';
             } else {
-                // If just pressing enter, use suggested
                 bumpType = analysis.suggested;
             }
         }
@@ -601,16 +547,14 @@ async function main() {
         }
 
         newVersion = `${major}.${minor}.${patch}`;
-        // Note: Beta suffix no longer added automatically (use explicit version if needed)
     }
 
-    // Check if tag already exists
     const existingTag = tagExists(`v${newVersion}`);
     if (existingTag) {
         error(`Tag v${newVersion} already exists (${existingTag}). Use --revert first or choose a different version.`);
     }
 
-    // Start AI release notes generation early (runs in background during validation)
+    // Started early, to run while the validation does
     const { commits: changelogCommits } = getCommitsSinceLastRelease();
     let geminiPromise = null;
     if (changelogCommits) {
@@ -618,7 +562,6 @@ async function main() {
         geminiPromise = startReleaseNotesGeneration(changelogCommits, newVersion);
     }
 
-    // Run pre-release validation unless skipped
     if (!skipValidation) {
         console.log('');
         runValidation();
@@ -629,7 +572,6 @@ async function main() {
     const releaseType = 'stable';
     const channel = 'latest';
 
-    // Get release notes interactively (pass pre-started gemini promise)
     const releaseNotes = await getInteractiveChangelog(newVersion, geminiPromise);
 
     console.log('');
@@ -661,19 +603,17 @@ async function main() {
         process.exit(0);
     }
 
-    // Confirm
     const confirmAnswer = await prompt('Proceed with release? [Y/n]: ');
     if (confirmAnswer === 'n') {
         info('Release cancelled');
         process.exit(0);
     }
 
-    // Track state for rollback
+    // What cleanup() has to undo
     let filesModified = false;
     let committed = false;
     let tagged = false;
 
-    // Cleanup function for rollback
     const cleanup = () => {
         console.log('');
         warn('Release failed! Rolling back changes...');
@@ -685,13 +625,13 @@ async function main() {
 
         if (committed) {
             info('Reverting commit...');
-            // Use --hard to fully restore working directory
             run('git reset --hard HEAD~1', { silent: true, ignoreError: true });
         } else if (filesModified) {
-            // If we modified but didn't commit, restore the file
-            info('Restoring package.json...');
-            run('git restore --staged package.json', { silent: true, ignoreError: true });
-            run('git restore package.json', { silent: true, ignoreError: true });
+            info('Restoring package.json and CHANGELOG.md...');
+            for (const file of ['package.json', 'CHANGELOG.md']) {
+                run(`git restore --staged ${file}`, { silent: true, ignoreError: true });
+                run(`git restore ${file}`, { silent: true, ignoreError: true });
+            }
         }
 
         console.log('');
@@ -699,30 +639,38 @@ async function main() {
     };
 
     try {
-        // Update version in package.json
         info(`Updating version to ${newVersion}...`);
         pkg.version = newVersion;
         writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
         filesModified = true;
 
-        // Commit
+        if (releaseNotes) {
+            info('Updating CHANGELOG.md...');
+            const today = new Date().toISOString().split('T')[0];
+            const changelogEntry = `## [${newVersion}] - ${today}\n\n${releaseNotes}\n\n`;
+            try {
+                const existingChangelog = readFileSync('CHANGELOG.md', 'utf8');
+                writeFileSync('CHANGELOG.md', changelogEntry + existingChangelog);
+            } catch {
+                writeFileSync('CHANGELOG.md', `# Changelog\n\n${changelogEntry}`);
+            }
+            run('git add CHANGELOG.md', { silent: true, throwOnError: true });
+        }
+
         info('Committing version bump...');
         run('git add package.json', { silent: true, throwOnError: true });
         run(`git commit -m "chore: bump version to ${newVersion}"`, { silent: true, throwOnError: true });
         committed = true;
 
-        // Tag (with optional release notes)
         info(`Creating tag v${newVersion}...`);
         if (releaseNotes) {
-            // Create annotated tag with release notes
-            const escapedNotes = releaseNotes.replace(/"/g, '\\"').replace(/\n/g, '\\n');
-            run(`git tag -a "v${newVersion}" -m "${escapedNotes}"`, { silent: true, throwOnError: true });
+            // The default cleanup would strip the "###" headings as comments
+            run(`git tag -a "v${newVersion}" --cleanup=whitespace -F -`, { silent: true, throwOnError: true, input: releaseNotes });
         } else {
             run(`git tag "v${newVersion}"`, { silent: true, throwOnError: true });
         }
         tagged = true;
 
-        // Push (use --set-upstream if branch has no upstream)
         info('Pushing changes and tag...');
         try {
             const hasUpstream = run(`git config branch.${branch}.remote`, { silent: true, ignoreError: true });
@@ -733,7 +681,6 @@ async function main() {
             }
             run('git push --tags', { silent: true, throwOnError: true });
         } catch (e) {
-            // Better error messages for common push failures
             if (e.message.includes('protected branch')) {
                 throw new Error('Push rejected: Branch is protected. Release from a PR or adjust branch protection rules.');
             } else if (e.message.includes('permission denied') || e.message.includes('Permission denied')) {
@@ -744,24 +691,6 @@ async function main() {
             throw e;
         }
 
-        // Update CHANGELOG.md
-        if (releaseNotes) {
-            info('Updating CHANGELOG.md...');
-            const today = new Date().toISOString().split('T')[0];
-            const changelogEntry = `## [${newVersion}] - ${today}\n\n${releaseNotes}\n\n`;
-            try {
-                const existingChangelog = readFileSync('CHANGELOG.md', 'utf8');
-                writeFileSync('CHANGELOG.md', changelogEntry + existingChangelog);
-            } catch {
-                // File doesn't exist, create it
-                writeFileSync('CHANGELOG.md', `# Changelog\n\n${changelogEntry}`);
-            }
-            run('git add CHANGELOG.md', { silent: true, ignoreError: true });
-            run(`git commit --amend --no-edit`, { silent: true, ignoreError: true });
-            run('git push --force-with-lease', { silent: true, ignoreError: true });
-        }
-
-        // Create GitHub release with notes (if gh CLI available)
         const repoSlug = getGitHubRepoSlug();
         const ghStatus = checkGhAuth();
         if (ghStatus.available && ghStatus.authenticated && repoSlug && releaseNotes) {
@@ -770,10 +699,8 @@ async function main() {
             run(`gh release create "v${newVersion}" --repo "${repoSlug}" --title "v${newVersion}" --notes "${escapedNotes}"`, { silent: true, ignoreError: true });
         }
 
-        // Success summary with dynamic width
         const repoUrl = getGitHubRepoUrl();
 
-        // Calculate content lines and max width
         const lines = [
             `🎉 Release v${newVersion} Published Successfully!`,
             '',
@@ -791,28 +718,23 @@ async function main() {
             lines.push(`📋 ${repoUrl}/releases`);
         }
 
-        // Find max line length (accounting for emoji width as 2 chars)
+        // Terminal columns: ANSI codes take none, most emoji take two
         const getVisualLength = (str) => {
-            // Strip ANSI codes first
             const stripped = str.replace(/\x1b\[[0-9;]*m/g, '');
-            // Count emojis as 2 chars wide (they take up 2 columns in terminal)
-            // Common emoji pattern: single codepoint or combining sequences
             let len = 0;
             for (const c of stripped) {
-                // Emoji ranges (simplified - covers most common emojis)
                 const cp = c.codePointAt(0);
                 if (cp > 0x1F300 && cp < 0x1FBFF) {
-                    len += 2; // Emoji - 2 chars wide
+                    len += 2;
                 } else {
                     len += 1;
                 }
             }
             return len;
         };
-        const maxLen = Math.max(...lines.filter(l => l).map(l => getVisualLength(l))) + 4; // padding
+        const maxLen = Math.max(...lines.filter(l => l).map(l => getVisualLength(l))) + 4;
         const boxWidth = Math.max(maxLen, 40);
 
-        // Helper to pad line content
         const padLine = (content) => {
             const visLen = getVisualLength(content);
             const padding = boxWidth - visLen - 4;
@@ -824,7 +746,7 @@ async function main() {
         console.log(`┌${border}┐`);
         console.log(padLine(`${GREEN}${lines[0]}${NC}`));
         console.log(`├${border}┤`);
-        // Info lines (skip title and first empty)
+        // Skips the title and the empty line after it
         for (let i = 2; i < lines.length; i++) {
             if (lines[i] === '') {
                 console.log(`├${border}┤`);

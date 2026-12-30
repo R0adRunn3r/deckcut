@@ -1,10 +1,12 @@
 import { useState, useMemo, useEffect } from "react";
+import { useServerFeatures } from "@/store/serverStatus";
 import { Star } from "lucide-react";
 import { SharedFilterLayout } from "./SharedFilterLayout";
-import { SelectDropdown, MultiSelectDropdown } from "..";
+import { SelectDropdown, SelectDropdown as MultiSelectDropdown } from "../SelectDropdown";
 import { SourceFilterDropdown } from "./SourceFilterDropdown";
 import { useUserPreferencesStore } from "@/store";
 import type { CardbackSource } from "../../../../../shared/types";
+import { cardBackSources } from "@/games/descriptions";
 
 export interface CardbackFilterState {
     originFilters: Set<CardbackSource>;
@@ -21,9 +23,7 @@ export interface CardbackFilterProps {
     filters: CardbackFilterState;
     totalCount: number;
     filteredCount: number;
-    // Available MPC sources (contributors) from search results
     availableMpcSources: { name: string; hasResults: boolean }[];
-    // Handlers
     setMinDpi: (dpi: number) => void;
     setSortBy: (sort: "name" | "source" | "origin" | "dpi") => void;
     setSortDir: (dir: "asc" | "desc") => void;
@@ -38,26 +38,30 @@ export interface CardbackFilterProps {
     searchBar?: React.ReactNode;
 }
 
-const ORIGIN_LABELS: Record<CardbackSource, string> = {
-    builtin: "Proxxied",
+/** Picture sources that have card backs; each one is an origin of its own */
+const COMMUNITY = cardBackSources();
+
+const ORIGIN_LABELS: Record<string, string> = {
+    builtin: "Deckcut",
     uploaded: "My Uploads",
-    mpc: "MPC Autofill",
+    ...Object.fromEntries(COMMUNITY.map((source) => [source.id, source.name])),
 };
 
-const ORIGIN_ORDER: CardbackSource[] = ["builtin", "uploaded", "mpc"];
+const ORIGIN_ORDER: CardbackSource[] = ["builtin", "uploaded", ...COMMUNITY.map((source) => source.id as CardbackSource)];
 
 export function CardbackFilterBar(props: CardbackFilterProps) {
     const { className, filters, totalCount, filteredCount, availableMpcSources, searchBar } = props;
+    const serverFeatures = useServerFeatures();
+    const originOrder = serverFeatures ? ORIGIN_ORDER : ORIGIN_ORDER.filter((o) => !COMMUNITY.some((source) => source.id === o && source.needsServer));
+    const allOriginsSelected = originOrder.every((o) => filters.originFilters.has(o));
 
-    // --- State & Handlers ---
     const [showOriginDropdown, setShowOriginDropdown] = useState(false);
     const [showSourceDropdown, setShowSourceDropdown] = useState(false);
     const [showMinDpiDropdown, setShowMinDpiDropdown] = useState(false);
 
-    // Stable sources to prevent jumping while dropdown is open
+    // Frozen while the dropdown is open, so its rows do not jump
     const [stableAvailableSources, setStableAvailableSources] = useState<typeof availableMpcSources>([]);
 
-    // User Preferences for favorites
     const preferences = useUserPreferencesStore((s) => s.preferences);
     const favoriteOrigins = useMemo(() => (preferences?.favoriteCardbackOrigins || []) as CardbackSource[], [preferences?.favoriteCardbackOrigins]);
     const favoriteSources = useMemo(() => preferences?.favoriteCardbackSources || [], [preferences?.favoriteCardbackSources]);
@@ -91,7 +95,6 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
         }
     }, [availableMpcSources, showSourceDropdown, favoriteSources, stableAvailableSources.length]);
 
-    // Favorites selection logic
     const hasAnyFavorites =
         favoriteOrigins.length > 0 ||
         favoriteSources.length > 0 ||
@@ -111,7 +114,6 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
 
     const handleToggleAllFavorites = () => {
         if (isAllFavoritesSelected) {
-            // Deselect favorites
             const nextOrigins = new Set(filters.originFilters);
             favoriteOrigins.forEach(o => nextOrigins.delete(o));
             props.setOriginFilters(nextOrigins);
@@ -122,7 +124,6 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
 
             if (favoriteMpcDpi !== null && filters.minDpi === favoriteMpcDpi) props.setMinDpi(0);
         } else {
-            // Select favorites
             const nextOrigins = new Set(filters.originFilters);
             favoriteOrigins.forEach(o => nextOrigins.add(o));
             props.setOriginFilters(nextOrigins);
@@ -149,7 +150,9 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
             sort={{
                 options: [
                     { value: "name", label: "Name" },
-                    { value: "source", label: "Source (MPC)" },
+                    ...(serverFeatures && COMMUNITY.length > 0
+                        ? [{ value: "source", label: `Source (${COMMUNITY.map((source) => source.shortName ?? source.name).join(", ")})` }]
+                        : []),
                     { value: "origin", label: "Origin" },
                     { value: "dpi", label: "DPI" },
                 ],
@@ -180,7 +183,6 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
                 filtered: hasActiveFilters ? filteredCount : undefined,
             }}
         >
-            {/* Origin Dropdown */}
             <MultiSelectDropdown
                 label="Origin"
                 buttonText="Any"
@@ -191,15 +193,15 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
             >
                 <button
                     onClick={() => {
-                        if (filters.originFilters.size === ORIGIN_ORDER.length) {
+                        if (allOriginsSelected) {
                             props.setOriginFilters(new Set());
                         } else {
-                            props.setOriginFilters(new Set(ORIGIN_ORDER));
+                            props.setOriginFilters(new Set(originOrder));
                         }
                     }}
                     className="w-full px-3 py-1.5 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-600 text-blue-600 dark:text-blue-400 border-b border-gray-100 dark:border-gray-600"
                 >
-                    {filters.originFilters.size === ORIGIN_ORDER.length ? "Clear All" : "Select All"}
+                    {allOriginsSelected ? "Clear All" : "Select All"}
                 </button>
                 {favoriteOrigins.length > 0 && (
                     <button
@@ -219,7 +221,7 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
                     </button>
                 )}
                 <div className="py-1">
-                    {ORIGIN_ORDER.map((origin) => (
+                    {originOrder.map((origin) => (
                         <div
                             key={origin}
                             className="flex items-center gap-2 px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-600"
@@ -251,7 +253,6 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
                 </div>
             </MultiSelectDropdown>
 
-            {/* DPI Dropdown */}
             <SelectDropdown
                 label="DPI"
                 buttonText={
@@ -301,7 +302,6 @@ export function CardbackFilterBar(props: CardbackFilterProps) {
                 ))}
             </SelectDropdown>
 
-            {/* Source Dropdown (MPC Contributors) */}
             <SourceFilterDropdown
                 items={stableAvailableSources.length > 0 ? stableAvailableSources : availableMpcSources}
                 selectedFilters={filters.sourceFilters}

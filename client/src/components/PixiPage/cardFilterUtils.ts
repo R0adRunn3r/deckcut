@@ -1,17 +1,8 @@
-/**
- * Card Filter Utilities for PixiVirtualCanvas
- * 
- * Helper functions for applying darken/adjustment filters to card sprites.
- */
-
 import type { Texture, Sprite as PixiSprite } from 'pixi.js';
 import type { DarkenFilter } from './filters';
 import type { AdjustmentFilter } from './filters';
-import type { DarkenMode } from '../../store/settings';
+import type { DarkenMode } from '@/types';
 
-/**
- * Sprite data structure for card sprites
- */
 export interface SpriteData {
     sprite: PixiSprite;
     darkenFilter: DarkenFilter;
@@ -23,14 +14,15 @@ export interface SpriteData {
     frontImageId?: string;
     backImageId?: string;
     isPlaceholder?: boolean;
+    /** The part drawn of a picture prepared for another card geometry: a view of `of`, which owns the pixels. */
+    fitted?: { of: Texture; key: string; texture: Texture };
 }
 
-/**
- * Safely destroy all resources associated with a sprite
- */
 export function destroySpriteData(data: SpriteData): void {
     try {
         data.sprite?.destroy();
+        // A view: its pixels go with the textures below
+        data.fitted?.texture.destroy(false);
         data.frontTexture?.destroy();
         data.backTexture?.destroy();
         data.darkenFilter?.destroy();
@@ -40,13 +32,9 @@ export function destroySpriteData(data: SpriteData): void {
     }
 }
 
-// Re-export from shared utility for backward compatibility
 export { hasActiveAdjustments } from '../../helpers/adjustmentUtils';
 
-
-
 export interface CardOverrides {
-    // Darken settings
     darkenMode?: DarkenMode;
     darkenThreshold?: number;
     darkenContrast?: number;
@@ -54,13 +42,11 @@ export interface CardOverrides {
     darkenAmount?: number;
     darkenBrightness?: number;
     darkenAutoDetect?: boolean;
-    // Basic adjustments
     brightness?: number;
     contrast?: number;
     saturation?: number;
     sharpness?: number;
     pop?: number;
-    // Color effects
     hueShift?: number;
     sepia?: number;
     tintColor?: string;
@@ -72,15 +58,11 @@ export interface CardOverrides {
     magentaBalance?: number;
     yellowBalance?: number;
     blackBalance?: number;
-    // Color balance
     shadowsIntensity?: number;
     midtonesIntensity?: number;
     highlightsIntensity?: number;
-    // Noise reduction
     noiseReduction?: number;
-    // Preview modes
     cmykPreview?: boolean;
-    // Holographic
     holoEffect?: 'none' | 'rainbow' | 'glitter' | 'stars';
     holoAnimation?: 'none' | 'wave' | 'pulse' | 'sweep' | 'twinkle';
     holoSpeed?: number;
@@ -92,22 +74,16 @@ export interface CardOverrides {
     holoProbability?: number;
     holoAreaMode?: 'full' | 'bright';
     holoAreaThreshold?: number;
-    // Color replace
     colorReplaceEnabled?: boolean;
     colorReplaceSource?: string;
     colorReplaceTarget?: string;
     colorReplaceThreshold?: number;
-    // Gamma
     gamma?: number;
-    // Border effects
     vignetteAmount?: number;
     vignetteSize?: number;
     vignetteFeather?: number;
 }
 
-/**
- * Apply darken filter settings to a DarkenFilter instance
- */
 export function applyDarkenFilter(
     filter: DarkenFilter,
     overrides: CardOverrides | undefined,
@@ -125,7 +101,7 @@ export function applyDarkenFilter(
     const effectiveMode = overrides?.darkenMode ?? globalSettings.darkenMode;
     const autoDetect = overrides?.darkenAutoDetect ?? globalSettings.darkenAutoDetect;
 
-    // When Auto Detect is enabled for contrast modes, use base values with darknessFactor
+    // With auto-detect the contrast modes use fixed values, which the shader scales by darknessFactor
     let effectiveContrast: number;
     let effectiveBrightness: number;
 
@@ -147,9 +123,6 @@ export function applyDarkenFilter(
     filter.textureResolution = textureSize;
 }
 
-/**
- * Apply adjustment filter settings to an AdjustmentFilter instance
- */
 export function applyAdjustmentFilter(
     filter: AdjustmentFilter,
     overrides: CardOverrides | undefined,
@@ -158,14 +131,12 @@ export function applyAdjustmentFilter(
 ): void {
     filter.textureResolution = textureSize;
 
-    // Basic adjustments
     filter.brightness = overrides?.brightness ?? 0;
     filter.contrast = overrides?.contrast ?? 1;
     filter.saturation = overrides?.saturation ?? 1;
     filter.sharpness = overrides?.sharpness ?? 0;
     filter.pop = overrides?.pop ?? 0;
 
-    // Color effects
     filter.hueShift = overrides?.hueShift ?? 0;
     filter.sepia = overrides?.sepia ?? 0;
     filter.tintColor = overrides?.tintColor ?? '#ffffff';
@@ -174,24 +145,19 @@ export function applyAdjustmentFilter(
     filter.greenBalance = overrides?.greenBalance ?? 0;
     filter.blueBalance = overrides?.blueBalance ?? 0;
 
-    // CMYK balance
     filter.cyanBalance = overrides?.cyanBalance ?? 0;
     filter.magentaBalance = overrides?.magentaBalance ?? 0;
     filter.yellowBalance = overrides?.yellowBalance ?? 0;
     filter.blackBalance = overrides?.blackBalance ?? 0;
 
-    // Color Balance (Shadows/Midtones/Highlights)
     filter.shadowsIntensity = overrides?.shadowsIntensity ?? 0;
     filter.midtonesIntensity = overrides?.midtonesIntensity ?? 0;
     filter.highlightsIntensity = overrides?.highlightsIntensity ?? 0;
 
-    // Noise Reduction
     filter.noiseReduction = overrides?.noiseReduction ?? 0;
 
-    // Preview Modes
     filter.cmykPreview = overrides?.cmykPreview ?? false;
 
-    // Holographic Effect
     filter.holoEffect = overrides?.holoEffect ?? 'none';
     filter.holoAreaMode = overrides?.holoAreaMode ?? 'full';
     filter.holoAngle = holoAnimation.angle;
@@ -200,28 +166,22 @@ export function applyAdjustmentFilter(
     filter.holoStarSize = overrides?.holoStarSize ?? 50;
     filter.holoStarVariety = overrides?.holoStarVariety ?? 50;
     filter.holoBlur = overrides?.holoBlur ?? 10;
-    filter.holoProbability = overrides?.holoProbability ?? 50;
+    filter.holoProbability = overrides?.holoProbability ?? 20;
     filter.holoAreaThreshold = overrides?.holoAreaThreshold ?? 50;
 
-    // Color Replace
     filter.colorReplaceEnabled = overrides?.colorReplaceEnabled ?? false;
     filter.colorReplaceSource = overrides?.colorReplaceSource ?? '#ff0000';
     filter.colorReplaceTarget = overrides?.colorReplaceTarget ?? '#00ff00';
     filter.colorReplaceThreshold = overrides?.colorReplaceThreshold ?? 30;
 
-    // Gamma
     filter.gamma = overrides?.gamma ?? 1.0;
 
-    // Border effects
     filter.vignetteAmount = overrides?.vignetteAmount ?? 0;
     filter.vignetteSize = overrides?.vignetteSize ?? 0.8;
     filter.vignetteFeather = overrides?.vignetteFeather ?? 0.5;
 }
 
-/**
- * Calculate per-card holographic animation angle and strength
- * Uses the shared calculateHoloAnimation for consistent behavior
- */
+/** calculateHoloAnimation for one card, from the clock alone: no angle is kept between frames. */
 export function calculateCardHoloAnimation(
     overrides: CardOverrides | undefined
 ): { angle: number; strength: number } {
@@ -236,7 +196,6 @@ export function calculateCardHoloAnimation(
     }
 
     if (holoAnimation === 'none') {
-        // Static mode: use fixed angle
         return { angle: defaultAngle, strength: holoStrength };
     }
 
@@ -245,8 +204,7 @@ export function calculateCardHoloAnimation(
     let animatedAngle = defaultAngle;
     let animatedStrength = holoStrength;
 
-    // Mirror the logic from holoAnimation.ts calculateHoloAnimation
-    // but with simplified interface (no delta/currentAngle tracking needed per-card)
+    // Angles from 1000 select the shader's sweep mode, from 2000 its twinkle mode
     switch (holoAnimation) {
         case 'wave':
             animatedAngle = (time * holoSpeed * 30) % 360;
@@ -263,12 +221,10 @@ export function calculateCardHoloAnimation(
             break;
         }
         case 'twinkle':
-            // No modulo 360 for twinkle to ensure continuous wave phase for all particles
-            // (shader uses sin(angle * speedVar), so wrapping angle breaks continuity when speedVar varies)
+            // Not wrapped at 360: the shader takes sin(angle * speedVar), which would jump
             animatedAngle = 2000 + (time * holoSpeed * 6);
             break;
         default:
-            // Legacy or unknown: treat as wave
             animatedAngle = (time * holoSpeed * 30) % 360;
     }
 

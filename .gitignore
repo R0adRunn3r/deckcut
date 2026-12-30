@@ -22,9 +22,12 @@ test_output.log
 test_output.txt
 test_results.json
 
-# Misc
-tatus
-
 # Electron
 dist-app/
 electron/dist/
+
+# Wrangler local state
+.wrangler/
+
+# TypeScript build info
+*.tsbuildinfo

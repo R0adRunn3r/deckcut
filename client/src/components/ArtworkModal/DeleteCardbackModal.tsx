@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import { Button, Checkbox, Label } from "flowbite-react";
+import { ModalBox } from "../common/ModalBox";
 
 interface DeleteCardbackModalProps {
     pendingDeleteId: string | null;
@@ -32,7 +33,9 @@ export function DeleteCardbackModal({
             }}
             onMouseDown={(e) => e.stopPropagation()}
         >
-            <div
+            <ModalBox
+                label="Delete Cardback?"
+                onClose={onCancel}
                 className="bg-white dark:bg-gray-800 p-6 rounded shadow-md w-96 text-center"
                 onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -73,7 +76,7 @@ export function DeleteCardbackModal({
                         No, cancel
                     </Button>
                 </div>
-            </div>
+            </ModalBox>
         </div>,
         document.body,
     );

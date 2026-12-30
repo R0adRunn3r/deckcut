@@ -19,6 +19,10 @@ vi.mock('@/store/settings', () => ({
     useSettingsStore: vi.fn(),
 }));
 
+vi.mock('@/store/projectStore', () => ({
+    useProjectStore: { getState: () => ({ currentProjectId: 'project-1' }) },
+}));
+
 vi.mock('dexie-react-hooks', () => ({
     useLiveQuery: vi.fn(),
 }));
@@ -28,7 +32,6 @@ vi.mock('@/db', () => ({
         cards: {
             get: vi.fn(),
             update: vi.fn(),
-            toArray: vi.fn(),
             bulkPut: vi.fn(),
             where: vi.fn(() => ({
                 anyOf: vi.fn(() => ({
@@ -152,7 +155,8 @@ describe('CardEditorModalWrapper', () => {
             { uuid: '1', imageId: 'img1' },
             { uuid: '2', imageId: 'img2' }
         ];
-        (db.cards.toArray as Mock).mockResolvedValue(mockCards);
+        const equals = vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue(mockCards) });
+        (db.cards.where as Mock).mockReturnValue({ equals });
         (db.images.bulkGet as Mock).mockResolvedValue([{ id: 'img1', exportBlob: {} }, { id: 'img2', exportBlob: {} }]);
 
         render(<CardEditorModalWrapper />);
@@ -161,6 +165,9 @@ describe('CardEditorModalWrapper', () => {
         await act(async () => {
             applyAllBtn.click();
         });
+
+        expect(db.cards.where).toHaveBeenCalledWith('projectId');
+        expect(equals).toHaveBeenCalledWith('project-1');
 
         expect(db.cards.bulkPut).toHaveBeenCalledWith([
             { uuid: '1', imageId: 'img1', overrides: { brightness: 1.5 } },

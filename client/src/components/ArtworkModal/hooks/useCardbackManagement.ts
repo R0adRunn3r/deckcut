@@ -3,8 +3,10 @@ import { db } from "@/db";
 import { changeCardArtwork, createLinkedBackCard } from "@/helpers/dbUtils";
 import { undoableChangeCardback } from "@/helpers/undoableActions";
 import { useSelectionStore } from "@/store/selection";
-import { getAllCardbacks } from "@/helpers/cardbackLibrary";
-import { BUILTIN_CARDBACKS } from "@/helpers/cardbackLibrary";
+import { useToastStore } from "@/store/toast";
+import { getAllCardbacks, KNOWN_BUILTIN_CARDBACKS } from "@/helpers/cardbackLibrary";
+import { followsDefaultCardback } from "@/helpers/defaultCardback";
+import { faceKey, newChoice } from "../choiceOrder";
 import type { CardOption } from "../../../../../shared/types";
 
 interface UseCardbackManagementProps {
@@ -16,8 +18,15 @@ interface UseCardbackManagementProps {
     setDefaultCardbackId: (id: string) => void;
 }
 
+function say(message: string): void {
+    const toastId = useToastStore.getState().addToast({ type: "success", message, dismissible: false });
+    setTimeout(() => useToastStore.getState().removeToast(toastId), 2000);
+}
+
+const cardsText = (count: number) => `${count} card${count === 1 ? "" : "s"}`;
+
 async function lookupCardbackBleed(cardbackId: string): Promise<boolean> {
-    const builtin = BUILTIN_CARDBACKS.find(b => b.id === cardbackId);
+    const builtin = KNOWN_BUILTIN_CARDBACKS.find(b => b.id === cardbackId);
     if (builtin) return builtin.hasBuiltInBleed ?? false;
     const record = await db.cardbacks.get(cardbackId);
     return record?.hasBuiltInBleed ?? true;
@@ -39,33 +48,42 @@ export function useCardbackManagement({
         (cardbackId: string, cardbackName: string) => {
             if (!modalCard) return;
 
-            // Fire and forget the DB updates so UI reacts instantly
+            // Takes part in the order of choices: never written over a later one, nor overwritten by an earlier one
+            const backOf = (uuid: string) => faceKey(uuid, "back");
+            const choice = newChoice([backOf(modalCard.uuid)]);
+            const selectedCards = useSelectionStore.getState().selectedCards;
+            const isMultiSelect =
+                selectedCards.size > 1 && selectedCards.has(modalCard.uuid);
+            if (isMultiSelect) choice.claim(Array.from(selectedCards, backOf));
+
+            // Not awaited, so that the interface reacts at once
             (async () => {
                 const hasBleed = await lookupCardbackBleed(cardbackId);
-                const selectedCards = useSelectionStore.getState().selectedCards;
-                const isMultiSelect =
-                    selectedCards.size > 1 && selectedCards.has(modalCard.uuid);
                 let frontCardUuids: string[];
-                if (applyToAll) {
-                    const allFrontCards = await db.cards
-                        .filter((c) => !c.linkedFrontId)
-                        .toArray();
-                    frontCardUuids = allFrontCards.map((c) => c.uuid);
-                } else if (isMultiSelect) {
+                if (isMultiSelect) {
                     const selectedUuids = Array.from(selectedCards);
                     const cardsToUpdate = await db.cards.bulkGet(selectedUuids);
                     frontCardUuids = cardsToUpdate
                         .filter((c): c is CardOption => c !== undefined && !c.linkedFrontId)
                         .map((c) => c.uuid);
+                } else if (applyToAll) {
+                    const allFrontCards = await db.cards
+                        .where("name").equals(modalCard.name)
+                        .filter((c) => !c.linkedFrontId && c.projectId === modalCard.projectId)
+                        .toArray();
+                    frontCardUuids = allFrontCards.map((c) => c.uuid);
+                    choice.claim(frontCardUuids.map(backOf));
                 } else {
                     frontCardUuids = [modalCard.uuid];
                 }
-                await undoableChangeCardback(
+                const changed = await undoableChangeCardback(
                     frontCardUuids,
                     cardbackId,
                     cardbackName,
                     hasBleed,
+                    { stillWanted: (uuid) => choice.stands(backOf(uuid)) },
                 );
+                if (applyToAll || isMultiSelect) say(`Card back applied to ${cardsText(changed)}`);
                 if (modalCard?.uuid) {
                     useSelectionStore
                         .getState()
@@ -81,8 +99,10 @@ export function useCardbackManagement({
             const oldDefaultCardbackId = defaultCardbackId;
             setDefaultCardbackId(cardbackId);
             const hasBleed = await lookupCardbackBleed(cardbackId);
+            // The default card back is per project
+            const inThisProject = (c: CardOption) => c.projectId === modalCard?.projectId;
             const frontCardsWithoutBacks = await db.cards
-                .filter((c) => !c.linkedFrontId && !c.linkedBackId)
+                .filter((c) => inThisProject(c) && !c.linkedFrontId && !c.linkedBackId)
                 .toArray();
             for (const frontCard of frontCardsWithoutBacks) {
                 await createLinkedBackCard(frontCard.uuid, cardbackId, cardbackName, {
@@ -90,25 +110,36 @@ export function useCardbackManagement({
                     usesDefaultCardback: true,
                 });
             }
+            let changed = frontCardsWithoutBacks.length;
             if (oldDefaultCardbackId !== cardbackId) {
+                const follows = (back: CardOption) => followsDefaultCardback(back, oldDefaultCardbackId);
                 const linkedBackCardsUsingDefault = await db.cards
-                    .filter((c) => !!c.linkedFrontId && c.usesDefaultCardback === true)
+                    .filter((c) => inThisProject(c) && !!c.linkedFrontId && follows(c))
                     .toArray();
                 for (const backCard of linkedBackCardsUsingDefault) {
-                    await changeCardArtwork(
+                    const written = await changeCardArtwork(
                         backCard.imageId,
                         cardbackId,
                         backCard,
                         false,
                         cardbackName,
                         undefined,
-                        undefined,
+                        { usesDefaultCardback: true },
                         hasBleed,
+                        undefined,
+                        undefined,
+                        // Checked again at write time: the back may have been given another picture since it was read
+                        follows,
                     );
+                    changed += written.length;
                 }
             }
+            // The back on screen had been chosen for its card alone; as the default, it follows it like the others
+            const shown = modalCard?.linkedBackId ? await db.cards.get(modalCard.linkedBackId) : undefined;
+            if (shown?.imageId === cardbackId && !shown.usesDefaultCardback) await db.cards.update(shown.uuid, { usesDefaultCardback: true });
+            say(`Default cardback set. ${cardsText(changed)} changed`);
         },
-        [defaultCardbackId, setDefaultCardbackId]
+        [defaultCardbackId, setDefaultCardbackId, modalCard?.projectId, modalCard?.linkedBackId]
     );
 
     const handleRequestDelete = useCallback(
@@ -121,7 +152,7 @@ export function useCardbackManagement({
 
     const handleExecuteDelete = useCallback(
         async (cardbackId: string) => {
-            const isBuiltin = BUILTIN_CARDBACKS.some(b => b.id === cardbackId);
+            const isBuiltin = KNOWN_BUILTIN_CARDBACKS.some(b => b.id === cardbackId);
             if (isBuiltin) return;
 
             const isDeletingDefault = cardbackId === defaultCardbackId;
@@ -140,25 +171,18 @@ export function useCardbackManagement({
                 ? fallbackDefault
                 : allCardbacks.find((cb) => cb.id === defaultCardbackId);
             if (newCardback) {
-                const cardsUsingCardback = await db.cards
+                await db.cards
                     .filter(
                         (card) =>
                             card.imageId === cardbackId && card.linkedFrontId !== undefined,
                     )
-                    .toArray();
-                if (cardsUsingCardback.length > 0) {
-                    await Promise.all(
-                        cardsUsingCardback.map(async (backCard) => {
-                            await db.cards.update(backCard.uuid, {
-                                imageId: newCardback.id,
-                                name: newCardback.name,
-                                usesDefaultCardback: true,
-                                needsEnrichment: false,
-                                hasBuiltInBleed: newCardback.hasBuiltInBleed,
-                            });
-                        }),
-                    );
-                }
+                    .modify({
+                        imageId: newCardback.id,
+                        name: newCardback.name,
+                        usesDefaultCardback: true,
+                        needsEnrichment: false,
+                        hasBuiltInBleed: newCardback.hasBuiltInBleed,
+                    });
             }
             await db.cardbacks.delete(cardbackId);
         },

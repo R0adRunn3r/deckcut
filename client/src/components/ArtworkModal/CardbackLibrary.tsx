@@ -6,7 +6,7 @@ import { TextInput } from "flowbite-react";
 import { CardbackTile } from "./CardbackTile";
 import { db } from "@/db";
 import {
-    BUILTIN_CARDBACKS,
+    KNOWN_BUILTIN_CARDBACKS,
     getAllCardbacks,
     invalidateCardbackUrl,
     ingestMpcCardback,
@@ -18,6 +18,32 @@ import { CardGrid } from "../common";
 import { CardArtFilterBar } from "../common/CardArtFilterBar/CardArtFilterBar";
 import type { CardbackFilterState } from "../common/CardArtFilterBar/CardbackFilterBar";
 import { useUserPreferencesStore } from "@/store";
+import { cardBackSources } from "@/games/descriptions";
+
+/** The picture sources that offer card backs; the source's id is the origin of its backs */
+const COMMUNITY = cardBackSources();
+
+function originGroupName(origin: string): string {
+    if (origin === "builtin") return "Deckcut";
+    if (origin === "uploaded") return "My Uploads";
+    return COMMUNITY.find((source) => source.id === origin)?.name ?? "Other";
+}
+
+function originOfGroupName(groupName: string): CardbackSource | null {
+    if (groupName === "Deckcut") return "builtin";
+    if (groupName === "My Uploads") return "uploaded";
+    return (COMMUNITY.find((source) => source.name === groupName)?.id as CardbackSource | undefined) ?? null;
+}
+
+/** Sort order: the app's own backs, uploads, the picture sources, any other group */
+function originGroupRank(groupName: string): number {
+    const origin = originOfGroupName(groupName);
+    return origin === "builtin" ? 1 : origin === "uploaded" ? 2 : origin ? 3 : 4;
+}
+
+const isCommunity = (origin: CardbackSource) => COMMUNITY.some((source) => source.id === origin);
+
+const ALL_ORIGINS: CardbackSource[] = ["builtin", "uploaded", ...COMMUNITY.map((source) => source.id as CardbackSource)];
 
 const CARDBACK_DELETE_CONFIRM_KEY = "cardback-delete-confirm-disabled";
 
@@ -45,7 +71,7 @@ interface MergedCardbackItem {
     displayBleedWidth?: number;
     dpi?: number;
     tags?: string[];
-    mpcCard?: MpcAutofillCard; // Only for ephemeral MPC items
+    mpcCard?: MpcAutofillCard; // only for backs that are not saved yet
     isPersisted: boolean;
     isFullyIngested: boolean;
 }
@@ -65,15 +91,13 @@ export function CardbackLibrary({
     const [skipConfirmation, setSkipConfirmation] = useState(false);
     const [mpcQuery, setMpcQuery] = useState("");
 
-    // User Preferences for defaults
     const preferences = useUserPreferencesStore(s => s.preferences);
     const { toggleFavoriteCardbackOrigin, toggleFavoriteCardbackSource, setFavoriteMpcDpi } = useUserPreferencesStore();
     const favoriteSort = preferences?.favoriteCardbackSort || 'name';
     const favoriteGroupBy = preferences?.favoriteCardbackGroupBy || false;
 
-    // Filter State
     const [filters, setFilters] = useState<CardbackFilterState>({
-        originFilters: new Set<CardbackSource>(['builtin', 'uploaded', 'mpc']),
+        originFilters: new Set<CardbackSource>(ALL_ORIGINS),
         sourceFilters: new Set<string>(),
         minDpi: preferences?.favoriteMpcDpi ?? 0,
         sortBy: favoriteSort as 'name' | 'source' | 'origin' | 'dpi',
@@ -81,7 +105,7 @@ export function CardbackLibrary({
         groupBy: favoriteGroupBy,
     });
 
-    // Sync from preferences on mount if available
+    // Once, when the preferences are loaded
     const filtersInitializedRef = useRef(false);
     useEffect(() => {
         if (preferences && !filtersInitializedRef.current) {
@@ -93,7 +117,7 @@ export function CardbackLibrary({
                 groupBy: !!preferences.favoriteCardbackGroupBy,
                 originFilters: preferences.favoriteCardbackOrigins?.length
                     ? new Set(preferences.favoriteCardbackOrigins as CardbackSource[])
-                    : new Set<CardbackSource>(['builtin', 'uploaded', 'mpc']),
+                    : new Set<CardbackSource>(ALL_ORIGINS),
                 sourceFilters: new Set(preferences.favoriteCardbackSources || []),
             }));
         }
@@ -121,17 +145,15 @@ export function CardbackLibrary({
         if (stored === "true") setSkipConfirmation(true);
     }, []);
 
-    // Local Data
     const persistedCardbacks = useLiveQuery(() => getAllCardbacks(), []);
 
-    // MPC Search Hook
-    // We fetch ALL cardbacks by passing an empty query, and filter locally
+    // An empty query returns every back of the source; they are filtered locally
     const mpcSearch = useMpcSearch("", {
         cardType: 'CARDBACK',
         autoSearch: true,
+        sourceName: COMMUNITY[0]?.name,
     });
 
-    // Autocomplete data (names from local cardbacks and current MPC search)
     const autocompleteNames = useMemo(() => {
         const names = new Set<string>();
         const lowerQuery = mpcQuery.trim().toLowerCase();
@@ -144,7 +166,7 @@ export function CardbackLibrary({
             });
         }
 
-        // Include all names from the current search results (since they already matched fuzzily)
+        // Search results are not filtered again: they already matched, fuzzily
         if (lowerQuery) {
             mpcSearch.cards.forEach(c => names.add(c.name));
         }
@@ -152,13 +174,9 @@ export function CardbackLibrary({
         return Array.from(names).sort();
     }, [persistedCardbacks, mpcSearch.cards, mpcQuery]);
 
-    // Stable pin key
-    // We only want to pin the selected card to the top on *initial load* of the library
-    // If the user clicks a different card, it highlights immediately, but we don't want it to jump.
+    // The back selected when the library opened is pinned to the top; one clicked later stays in its place
     const initialSelectedIdRef = useRef<string | undefined>(linkedBackCard?.imageId);
     useEffect(() => {
-        // We only care about setting this once when the component mounts.
-        // If the user navigates away and back, the modal is unmounted so this will reset.
         if (initialSelectedIdRef.current === undefined && linkedBackCard?.imageId) {
             initialSelectedIdRef.current = linkedBackCard.imageId;
         }
@@ -166,7 +184,6 @@ export function CardbackLibrary({
 
     const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-    // Keyboard navigation for fast scrolling
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.ctrlKey && e.key === 'ArrowUp') {
@@ -185,36 +202,32 @@ export function CardbackLibrary({
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, []);
 
-    // Merging & Local Filtering
     const { mergedResults, totalMatchingCount, maxDpi } = useMemo(() => {
         const persisted = persistedCardbacks ?? [];
         const { originFilters, sourceFilters, minDpi, sortBy, sortDir } = filters;
         const trimmedQuery = mpcQuery.trim().toLowerCase();
 
-        // --- Calculate Total Matching Universe (Ignoring Filters) ---
+        // Matches of the query, before the filters
         let localNonMpcCount = 0;
         let localMpcCount = 0;
 
         if (!trimmedQuery) {
-            localNonMpcCount = persisted.filter(cb => cb.origin !== 'mpc').length;
-            localMpcCount = persisted.filter(cb => cb.origin === 'mpc').length;
+            localNonMpcCount = persisted.filter(cb => !isCommunity(cb.origin)).length;
+            localMpcCount = persisted.filter(cb => isCommunity(cb.origin)).length;
         } else {
             const localMatches = persisted.filter(cb =>
                 cb.name.toLowerCase().includes(trimmedQuery) || cb.source.toLowerCase().includes(trimmedQuery)
             );
-            localNonMpcCount = localMatches.filter(cb => cb.origin !== 'mpc').length;
-            localMpcCount = localMatches.filter(cb => cb.origin === 'mpc').length;
+            localNonMpcCount = localMatches.filter(cb => !isCommunity(cb.origin)).length;
+            localMpcCount = localMatches.filter(cb => isCommunity(cb.origin)).length;
         }
 
-        // 2. Remote items matching query (Total count from server search)
         const remoteMpcCount = mpcSearch.totalCards;
 
-        // Total = (Local Non-MPC) + Max(Local MPC, Remote MPC)
+        // The saved community backs are among the remote ones: the larger count, not the sum
         const totalMatchingCount = localNonMpcCount + Math.max(localMpcCount, remoteMpcCount);
 
-
-        // --- Calculate Filtered Results ---
-        // 1. Collect local items if their origin is selected (or if none are selected, show all)
+        // An empty filter means no filter
         const localItems: MergedCardbackItem[] = persisted
             .filter(cb => originFilters.size === 0 || originFilters.has(cb.origin))
             .filter(cb => !trimmedQuery || cb.name.toLowerCase().includes(trimmedQuery) || cb.source.toLowerCase().includes(trimmedQuery))
@@ -234,8 +247,6 @@ export function CardbackLibrary({
             }))
             .filter(cb => minDpi === 0 || cb.dpi === Infinity || (cb.dpi && cb.dpi >= minDpi) || cb.id === 'cardback_builtin_blank');
 
-        // 2. Collect MPC items if 'mpc' origin is selected (or if none are selected)
-        // Exclude those already persisted (matching by identifier)
         const ingestedMpcIds = new Set(
             persisted
                 .filter(cb => cb.id.startsWith('cardback_mpc_'))
@@ -243,17 +254,16 @@ export function CardbackLibrary({
         );
 
         const mpcItems: MergedCardbackItem[] = [];
-        if (originFilters.size === 0 || originFilters.has('mpc')) {
+        const searched = COMMUNITY[0]?.id as CardbackSource | undefined;
+        if (searched && (originFilters.size === 0 || originFilters.has(searched))) {
             mpcSearch.cards.forEach(card => {
                 if (!ingestedMpcIds.has(card.identifier)) {
-                    // Check if card matches query
                     const matchesQuery = !trimmedQuery ||
                         card.name.toLowerCase().includes(trimmedQuery) ||
                         card.sourceName.toLowerCase().includes(trimmedQuery);
 
                     if (!matchesQuery) return;
 
-                    // Filter by MPC source and minDpi if active
                     if (
                         (sourceFilters.size === 0 || sourceFilters.has(card.sourceName)) &&
                         (minDpi === 0 || (card.dpi || 0) >= minDpi)
@@ -263,7 +273,7 @@ export function CardbackLibrary({
                             name: card.name,
                             imageUrl: getMpcAutofillImageUrl(card.identifier, 'large'),
                             source: card.sourceName,
-                            origin: 'mpc',
+                            origin: searched,
                             hasBuiltInBleed: true,
                             dpi: card.dpi,
                             tags: card.tags,
@@ -284,22 +294,19 @@ export function CardbackLibrary({
             return max;
         }, 0);
 
-        // 3. Global Sort
         allItems.sort((a, b) => {
-            // Pin selected to top (using the initial load value to prevent jumping)
             const aSelected = initialSelectedIdRef.current === a.id;
             const bSelected = initialSelectedIdRef.current === b.id;
             if (aSelected && !bSelected) return -1;
             if (!aSelected && bSelected) return 1;
 
-            // Pin builtins to top by default if sorting by name
             if (sortBy === 'name') {
                 const aIsBuiltin = a.origin === 'builtin';
                 const bIsBuiltin = b.origin === 'builtin';
                 if (aIsBuiltin && !bIsBuiltin) return -1;
                 if (!aIsBuiltin && bIsBuiltin) return 1;
                 if (aIsBuiltin && bIsBuiltin) {
-                    const priorityOrder = BUILTIN_CARDBACKS.map(b => b.id);
+                    const priorityOrder = KNOWN_BUILTIN_CARDBACKS.map(b => b.id);
                     return priorityOrder.indexOf(a.id) - priorityOrder.indexOf(b.id);
                 }
             }
@@ -340,9 +347,9 @@ export function CardbackLibrary({
             } else if (filters.sortBy === "source") {
                 key = item.source || "Unknown Source";
             } else if (filters.sortBy === "origin") {
-                key = item.origin === "builtin" ? "Proxxied" : item.origin === "uploaded" ? "My Uploads" : "MPC Autofill";
+                key = originGroupName(item.origin);
             } else if (filters.sortBy === "dpi") {
-                key = item.dpi === Infinity ? "Proxxied" : (item.dpi ? `${item.dpi} DPI` : "Unknown DPI");
+                key = item.dpi === Infinity ? "Deckcut" : (item.dpi ? `${item.dpi} DPI` : "Unknown DPI");
             }
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key)!.push(item);
@@ -354,17 +361,16 @@ export function CardbackLibrary({
 
             if (filters.sortBy === "origin") {
                 const favOrigins = preferences?.favoriteCardbackOrigins || [];
-                const originA = a === 'Proxxied' ? 'builtin' : a === 'My Uploads' ? 'uploaded' : a === 'MPC Autofill' ? 'mpc' : null;
-                const originB = b === 'Proxxied' ? 'builtin' : b === 'My Uploads' ? 'uploaded' : b === 'MPC Autofill' ? 'mpc' : null;
+                const originA = originOfGroupName(a);
+                const originB = originOfGroupName(b);
 
-                const aFav = originA && favOrigins.includes(originA as 'builtin' | 'uploaded' | 'mpc');
-                const bFav = originB && favOrigins.includes(originB as 'builtin' | 'uploaded' | 'mpc');
+                const aFav = originA && favOrigins.includes(originA);
+                const bFav = originB && favOrigins.includes(originB);
                 if (aFav && !bFav) return -1;
                 if (!aFav && bFav) return 1;
 
-                const order = { "Proxxied": 1, "My Uploads": 2, "MPC Autofill": 3, "Other": 4 };
-                const rankA = order[a as keyof typeof order] || 5;
-                const rankB = order[b as keyof typeof order] || 5;
+                const rankA = originGroupRank(a);
+                const rankB = originGroupRank(b);
                 if (rankA !== rankB) return rankA - rankB;
             }
 
@@ -378,8 +384,8 @@ export function CardbackLibrary({
 
             if (filters.sortBy === "dpi") {
                 const favDpi = preferences?.favoriteMpcDpi ?? null;
-                const dpiA = a === "Unknown DPI" ? -1 : (a.startsWith("Proxxied") ? Infinity : parseInt(a) || 0);
-                const dpiB = b === "Unknown DPI" ? -1 : (b.startsWith("Proxxied") ? Infinity : parseInt(b) || 0);
+                const dpiA = a === "Unknown DPI" ? -1 : (a.startsWith("Deckcut") ? Infinity : parseInt(a) || 0);
+                const dpiB = b === "Unknown DPI" ? -1 : (b.startsWith("Deckcut") ? Infinity : parseInt(b) || 0);
                 if (favDpi !== null) {
                     const aIsFav = dpiA === favDpi;
                     const bIsFav = dpiB === favDpi;
@@ -401,19 +407,16 @@ export function CardbackLibrary({
 
     const [optimisticSelectedId, setOptimisticSelectedId] = useState<string | null>(null);
 
-    // Clear optimistic state once the DB catches up
     useEffect(() => {
         if (optimisticSelectedId && linkedBackCard?.imageId === optimisticSelectedId) {
             setOptimisticSelectedId(null);
         }
     }, [linkedBackCard?.imageId, optimisticSelectedId]);
 
-    // Handlers
     const handleSelectCardback = useCallback((item: MergedCardbackItem) => {
         setOptimisticSelectedId(item.id);
 
-        // Defer the heavy DB operations and network requests to the next tick
-        // so the React render cycle can paint the optimistic highlight immediately
+        // Deferred, so that the highlight is painted before the database and network work
         setTimeout(() => {
             onSelectCardback(item.id, item.name);
             if (!item.isFullyIngested) {
@@ -423,11 +426,12 @@ export function CardbackLibrary({
                     sourceName: item.source,
                     tags: item.tags || [],
                     dpi: item.dpi || 0,
-                    smallThumbnailUrl: '', // unused in ingestion
-                    mediumThumbnailUrl: '', // unused in ingestion
-                    source: '', // unused in ingestion
-                    extension: '', // unused in ingestion
-                    size: 0, // unused in ingestion
+                    // Not used by ingestMpcCardback
+                    smallThumbnailUrl: '',
+                    mediumThumbnailUrl: '',
+                    source: '',
+                    extension: '',
+                    size: 0,
                 };
                 ingestMpcCardback(mpcCard).catch(console.error);
             }
@@ -461,13 +465,11 @@ export function CardbackLibrary({
 
     const showAutocomplete = isAutocompleteVisible && filteredAutocompleteNames.length > 0;
 
-    // Reset autocomplete state on query change
     useEffect(() => {
         setFocusedAutocompleteIndex(-1);
         setIsAutocompleteVisible(true);
     }, [mpcQuery]);
 
-    // Handle clicks outside to close autocomplete
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
             if (searchInputRef.current && !searchInputRef.current.contains(event.target as Node)) {
@@ -504,7 +506,6 @@ export function CardbackLibrary({
         <div className="flex flex-col h-full w-full min-h-0">
             <div ref={scrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden relative scrollbar-thin scrollbar-thumb-gray-300 dark:scrollbar-thumb-gray-600 scrollbar-track-transparent flex flex-col min-h-0">
                 <div className="px-6 flex flex-col gap-4 w-full flex-1">
-                    {/* Filters */}
                     {!filtersCollapsed && (
                         <CardArtFilterBar
                             mode="cardback"
@@ -544,6 +545,7 @@ export function CardbackLibrary({
                                         sizing="lg"
                                         type="text"
                                         placeholder="Search cardbacks..."
+                                        aria-label="Search cardbacks"
                                         value={mpcQuery}
                                         onClick={() => setIsAutocompleteVisible(true)}
                                         onChange={(e) => setMpcQuery(e.target.value)}
@@ -566,6 +568,7 @@ export function CardbackLibrary({
                                                 }
                                             } else if (e.key === 'Escape') {
                                                 e.preventDefault();
+                                                e.stopPropagation(); // the modal stays open
                                                 setIsAutocompleteVisible(false);
                                                 setFocusedAutocompleteIndex(-1);
                                             }
@@ -621,7 +624,6 @@ export function CardbackLibrary({
                         />
                     )}
 
-                    {/* Grid Content */}
                     <div className={`flex-1 min-h-0 w-full pb-8 ${!filtersCollapsed ? "" : "pt-6"}`}>
                         {filters.groupBy && groupedResults ? (
                             <div className="flex flex-col gap-4">
@@ -649,7 +651,7 @@ export function CardbackLibrary({
                                                         let canFavorite = true;
 
                                                         if (filters.sortBy === 'origin') {
-                                                            const originValue = groupName === 'Proxxied' ? 'builtin' : groupName === 'My Uploads' ? 'uploaded' : groupName === 'MPC Autofill' ? 'mpc' : null;
+                                                            const originValue = originOfGroupName(groupName);
                                                             if (!originValue) canFavorite = false;
                                                             else isFav = preferences?.favoriteCardbackOrigins?.includes(originValue as CardbackSource) || false;
                                                         } else if (filters.sortBy === 'source') {
@@ -668,7 +670,7 @@ export function CardbackLibrary({
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
                                                                     if (filters.sortBy === 'origin') {
-                                                                        const originValue = groupName === 'Proxxied' ? 'builtin' : groupName === 'My Uploads' ? 'uploaded' : groupName === 'MPC Autofill' ? 'mpc' : null;
+                                                                        const originValue = originOfGroupName(groupName);
                                                                         if (originValue) toggleFavoriteCardbackOrigin(originValue);
                                                                     } else if (filters.sortBy === 'source') {
                                                                         toggleFavoriteCardbackSource(groupName);
@@ -802,9 +804,6 @@ export function CardbackLibrary({
                             </CardGrid>
                         )}
 
-
-
-                        {/* Empty State */}
                         {mpcSearch.hasSearched && mergedResults.length === 0 && !mpcSearch.isLoading && (
                             <div className="flex flex-col items-center justify-center py-20 text-gray-500">
                                 <Search className="w-12 h-12 mb-4 opacity-20" />

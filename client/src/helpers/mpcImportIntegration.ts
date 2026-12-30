@@ -11,22 +11,15 @@ export interface MpcMatchResult {
     imageUrl: string;
 }
 
-/**
- * findBestMpcMatches
- * 
- * Takes a list of card infos, searches MPC for them in batch,
- * and applies user preferences (favorites, DPI) to select the best match.
- * Prioritizes exact name matches over fuzzy matches.
- */
+/** The best MPC picture for each card that has one, by name and the user's favourites. */
 export async function findBestMpcMatches(
     infos: CardInfo[],
 ): Promise<MpcMatchResult[]> {
 
-    // Separate tokens from regular cards (MPC uses different cardType for each)
+    // MPC searches tokens and cards separately
     const tokenInfos = infos.filter(info => info.isToken);
     const cardInfos = infos.filter(info => !info.isToken);
 
-    // Build maps from normalized name back to original CardInfos
     const nameToTokenInfos = new Map<string, CardInfo[]>();
     const nameToCardInfos = new Map<string, CardInfo[]>();
 
@@ -52,9 +45,8 @@ export async function findBestMpcMatches(
     const prefs = useUserPreferencesStore.getState().preferences;
     const favSources = new Set(prefs?.favoriteMpcSources || []);
     const favTags = new Set(prefs?.favoriteMpcTags || []);
-    const minDpi = prefs?.favoriteMpcDpi || 0; // 0 means no DPI filter
+    const minDpi = prefs?.favoriteMpcDpi || 0; // 0: no filter
 
-    // Batch search - separate searches for tokens and cards
     const [tokenResults, cardResults] = await Promise.all([
         uniqueTokenNames.length > 0
             ? batchSearchMpcAutofill(uniqueTokenNames, 'TOKEN')
@@ -78,7 +70,6 @@ export async function findBestMpcMatches(
 
     const matches: MpcMatchResult[] = [];
 
-    // Process all infos and look up in appropriate result set
     for (const info of infos) {
         const normalizedName = normalizeDfcName(info.name);
         const results = info.isToken
@@ -86,7 +77,6 @@ export async function findBestMpcMatches(
             : cardResults[normalizedName];
 
         if (results && results.length > 0) {
-            // Pass the query name and minDpi to enable exact match detection and DPI filtering
             const best = pickBestMpcCard(results, favSources, favTags, info.name, minDpi);
             if (best) {
                 matches.push({
@@ -100,27 +90,18 @@ export async function findBestMpcMatches(
 
     return matches;
 }
-/**
- * Check if a query matches a card name (supports DFC names).
- * Returns true if:
- * - Query matches the full card name
- * - Query matches either face of a DFC (e.g., "Peter Parker" matches "Peter Parker // Amazing Spider-man")
- * - Card name matches either face of a DFC query
- */
+/** Either face of a double-faced name counts, on both sides: "Peter Parker" matches "Peter Parker // Amazing Spider-man". */
 function isExactNameMatch(cardName: string, queryName: string): boolean {
     const cardLower = cardName.toLowerCase().trim();
     const queryLower = queryName.toLowerCase().trim();
 
-    // Direct match
     if (cardLower === queryLower) return true;
 
-    // Check if card is DFC - query matches either face
     if (cardLower.includes(' // ')) {
         const [front, back] = cardLower.split(' // ').map(s => s.trim());
         if (queryLower === front || queryLower === back) return true;
     }
 
-    // Check if query is DFC - card matches either face
     if (queryLower.includes(' // ')) {
         const [front, back] = queryLower.split(' // ').map(s => s.trim());
         if (cardLower === front || cardLower === back) return true;
@@ -129,10 +110,7 @@ function isExactNameMatch(cardName: string, queryName: string): boolean {
     return false;
 }
 
-/**
- * Score an MPC card based on preferences and name match.
- * Higher score = better match.
- */
+/** Higher is better. */
 function scoreMpcCard(
     card: MpcAutofillCard,
     favSources: Set<string>,
@@ -142,7 +120,6 @@ function scoreMpcCard(
 ): number {
     let score = 0;
 
-    // Exact name match bonus (highest priority)
     if (queryName) {
         const cardBaseName = parseMpcCardName(card.name);
         if (isExactNameMatch(cardBaseName, queryName)) {
@@ -150,31 +127,21 @@ function scoreMpcCard(
         }
     }
 
-    // Favorite source bonus
     if (favSources.has(card.sourceName)) score += 10;
 
-    // Favorite DPI bonus (card meets or exceeds favorite DPI)
     if (favDpi > 0 && (card.dpi || 0) >= favDpi) score += 8;
 
-    // Favorite tag bonus
     if (card.tags?.some(t => favTags.has(t))) score += 5;
 
-    // DPI as tiebreaker (scaled down so it doesn't override other factors)
+    // Tiebreaker, scaled down so that it cannot outweigh the rest
     score += card.dpi / 10000;
 
     return score;
 }
 
 /**
- * Pick the best MPC card using scoring with progressive filter relaxation.
- * Priority: exact name match > favorite source > favorite tag > DPI
- * 
- * Progressive relaxation:
- * 1. Try with all filters (sources, tags, minDpi)
- * 2. If no match, remove minDpi filter
- * 3. If still no match, remove tags filter
- * 4. If still no match, remove sources filter
- * 5. Return best match from whatever passes, or any card if no filters match
+ * The best-scoring card among those with the exact name that match at least one favourite (source,
+ * tag or dpi). Each of the two filters is skipped when no card passes it.
  */
 export function pickBestMpcCard(
     cards: MpcAutofillCard[],
@@ -185,7 +152,6 @@ export function pickBestMpcCard(
 ): MpcAutofillCard | null {
     if (cards.length === 0) return null;
 
-    // Filter by exact name first (this is always required if queryName is provided)
     let candidates = cards;
     if (queryName) {
         const exactMatches = cards.filter(c => {
@@ -197,21 +163,17 @@ export function pickBestMpcCard(
         }
     }
 
-    // Filter to prefer cards matching ANY preference (OR logic)
-    // If no cards match any preference, use all candidates
     const hasSourceFilter = favSources.size > 0;
     const hasTagFilter = favTags.size > 0;
     const hasDpiFilter = minDpi > 0;
 
     let filtered = candidates;
 
-    // Try to find cards matching at least one preference
     if (hasSourceFilter || hasTagFilter || hasDpiFilter) {
         const matchesAnyPreference = candidates.filter(c => {
             const passesSource = hasSourceFilter && favSources.has(c.sourceName);
             const passesTag = hasTagFilter && c.tags?.some(t => favTags.has(t));
             const passesDpi = hasDpiFilter && (c.dpi || 0) >= minDpi;
-            // Card passes if it matches ANY preference
             return passesSource || passesTag || passesDpi;
         });
 
@@ -223,14 +185,12 @@ export function pickBestMpcCard(
         }
     }
 
-    // Score and sort remaining candidates
     const scored = filtered.map(c => ({
         card: c,
         score: scoreMpcCard(c, favSources, favTags, queryName, minDpi)
     }));
     scored.sort((a, b) => b.score - a.score);
 
-    // Log top 5 candidates with their scores
     const top5 = scored.slice(0, 5);
     debugLog(`[MPC Match] Query: "${queryName}" - Total candidates: ${cards.length}, After filters: ${filtered.length}`);
     if (top5.length > 0) {
@@ -247,13 +207,10 @@ export function pickBestMpcCard(
     return scored.length > 0 ? scored[0].card : null;
 }
 
-/**
- * Parses MPC card data to extract the base name and set standard flags.
- */
+/** The card fields that follow from an MPC picture. */
 export function parseMpcCardLogic(mpcCard: MpcAutofillCard, originalCardName?: string) {
     const mpcName = mpcCard.name || "";
     const baseNameMatch = mpcName.match(/^([^([{\r\n]+)/);
-    // Use parsed name, or fallback to MPC name, or finally original card name
     const cardName = baseNameMatch ? baseNameMatch[1].trim() : (mpcName || originalCardName || "");
 
     return {

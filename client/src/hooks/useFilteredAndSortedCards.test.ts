@@ -3,6 +3,9 @@ import { renderHook } from "@testing-library/react";
 import { useFilteredAndSortedCards } from "./useFilteredAndSortedCards";
 import { getCardTypes } from "../helpers/sortAndFilterUtils";
 import type { CardOption } from "../../../shared/types";
+import { addGameForTests } from "@/games/registry";
+import type { GameModule } from "@/games/types";
+import { inventedModule } from "@/games/invented/smallCatalogue.testutil";
 
 // Mock settings store
 const mockSettingsState = vi.hoisted(() => ({
@@ -13,6 +16,8 @@ const mockSettingsState = vi.hoisted(() => ({
     filterTypes: [] as string[],
     filterCategories: [] as string[],
     filterMatchType: "partial" as "partial" | "exact",
+    filterByFacet: {} as Record<string, string[]>,
+    activeTcg: "mtg",
 }));
 
 vi.mock("../store/settings", () => ({
@@ -49,6 +54,8 @@ describe("useFilteredAndSortedCards", () => {
         mockSettingsState.filterTypes = [];
         mockSettingsState.filterCategories = [];
         mockSettingsState.filterMatchType = "partial";
+        mockSettingsState.filterByFacet = {};
+        mockSettingsState.activeTcg = "mtg";
         // Reset flipped cards
         mockFlippedCards.clear();
     });
@@ -332,6 +339,109 @@ describe("useFilteredAndSortedCards", () => {
             // The hook returns idsToFlip to signal which cards should be flipped
             expect(result.current.idsToFlip).toContainEqual({ uuid: "front-uuid", targetState: false });
 
+        });
+    });
+
+    describe("the filters and sorts a game declares", () => {
+        const game: GameModule = {
+            ...inventedModule,
+            pageFilters: [
+                { id: "kind", label: "Type", field: "type", control: "chips", options: "from-results" },
+                { id: "colour", label: "Color", field: "color", control: "chips", options: [{ value: "red", label: "Red" }, { value: "yellow", label: "Yellow" }, { value: "blue", label: "Blue" }] },
+                { id: "cost", label: "Cost", field: "cost", control: "chips", options: "from-results" },
+                { id: "traits", label: "Traits", field: "traits", control: "chips", options: "from-results" },
+                { id: "set", label: "Set", field: "set", control: "chips", options: "from-results" },
+            ],
+            pageSorts: [
+                { id: "manual", label: "Manual", field: "order", firstDirection: "asc" },
+                { id: "colour", label: "Color", field: "color", firstDirection: "asc" },
+                { id: "cost", label: "Cost", field: "cost", firstDirection: "asc" },
+                { id: "traits", label: "Traits", field: "traits", firstDirection: "asc" },
+                { id: "set", label: "Set", field: "set", firstDirection: "asc" },
+            ],
+        };
+        const card = (name: string, order: number, attributes: CardOption["attributes"], more: Partial<CardOption> = {}) =>
+            createCard({ uuid: name, name, order, game: game.id, attributes, ...more });
+        const cards = [
+            card("Watch", 1, { type: "Ally", color: "blue", cost: 10, traits: ["Guard", "Night"] }, { set: "HB2" }),
+            card("Caller", 2, { type: "Ally", color: "red", cost: 2, traits: ["Night"] }, { set: "HB1" }),
+            card("House", 3, { type: "Place" }, { set: "HB1" }),
+            card("Boat", 4, { type: "Item", color: "yellow", cost: 0, traits: ["Guard"] }, { set: "HB10" }),
+        ];
+        const shown = (list: CardOption[] = cards) => renderHook(() => useFilteredAndSortedCards(list)).result.current.filteredAndSortedCards.map((c) => c.name);
+        const choose = (chosen: Record<string, string[]>) => { mockSettingsState.filterByFacet = Object.fromEntries(Object.entries(chosen).map(([id, values]) => [`${game.id}.${id}`, values])); };
+        let remove: () => void;
+
+        beforeEach(() => {
+            remove = addGameForTests(game);
+            mockSettingsState.activeTcg = game.id;
+        });
+        afterEach(() => remove());
+
+        it("keep the cards that have one of the values chosen, of each filter", () => {
+            choose({ kind: ["Ally", "Place"] });
+            expect(shown()).toEqual(["Watch", "Caller", "House"]);
+            choose({ kind: ["Ally", "Place"], colour: ["red"] });
+            expect(shown()).toEqual(["Caller"]);
+            // A number is chosen as its text; a card with several values has each of them; a field of the card itself
+            choose({ cost: ["0", "10"] });
+            expect(shown()).toEqual(["Watch", "Boat"]);
+            choose({ traits: ["Night"] });
+            expect(shown()).toEqual(["Watch", "Caller"]);
+            choose({ set: ["HB1"] });
+            expect(shown()).toEqual(["Caller", "House"]);
+        });
+
+        it("work beside the list's sections", () => {
+            choose({ kind: ["Ally"] });
+            mockSettingsState.filterCategories = ["Crew"];
+            expect(shown([{ ...cards[0], category: "Crew" }, cards[1], { ...cards[3], category: "Crew" }])).toEqual(["Watch"]);
+        });
+
+        it("say nothing about another game's cards; an upload is of the project's game", () => {
+            choose({ colour: ["red"] });
+            const foreign = createCard({ name: "Foreign", game: "mtg", order: 9 });
+            const upload = createCard({ name: "Upload", isUserUpload: true, order: 10 });
+            expect(shown([...cards, foreign, upload])).toEqual(["Caller", "Foreign"]);
+        });
+
+        it("of a game that is not the project's any more, or of a filter it no longer has, narrow nothing", () => {
+            choose({ colour: ["red"], gone: ["x"] });
+            mockSettingsState.activeTcg = "pokemon";
+            expect(shown()).toHaveLength(cards.length);
+            mockSettingsState.activeTcg = game.id;
+            choose({ gone: ["x"] });
+            expect(shown()).toHaveLength(cards.length);
+        });
+
+        it("a card with two faces is told by its front, and is not turned over for them", () => {
+            const front = card("Leader", 5, { type: "Leader" }, { linkedBackId: "Leader back" });
+            const back = createCard({ uuid: "Leader back", name: "Leader back", order: 5, linkedFrontId: "Leader", game: game.id, attributes: { type: "Ally" } });
+            choose({ kind: ["Leader"] });
+            const { result } = renderHook(() => useFilteredAndSortedCards([...cards, front, back]));
+            expect(result.current.filteredAndSortedCards.map((c) => c.name)).toEqual(["Leader"]);
+            expect(result.current.idsToFlip).toEqual([]);
+        });
+
+        it("sort by what the card has: declared values in their order, numbers as numbers, text by letter; cards with nothing last both ways", () => {
+            const sorted = (by: string, order: "asc" | "desc" = "asc") => {
+                mockSettingsState.sortBy = by;
+                mockSettingsState.sortOrder = order;
+                return shown();
+            };
+            expect(sorted("colour")).toEqual(["Caller", "Boat", "Watch", "House"]);
+            expect(sorted("colour", "desc")).toEqual(["Watch", "Boat", "Caller", "House"]);
+            expect(sorted("cost")).toEqual(["Boat", "Caller", "Watch", "House"]);
+            expect(sorted("cost", "desc")).toEqual(["Watch", "Caller", "Boat", "House"]);
+            expect(sorted("traits")).toEqual(["Boat", "Watch", "Caller", "House"]);
+            // Equal ones stay as they are; "HB2" comes before "HB10"
+            expect(sorted("set")).toEqual(["Caller", "House", "Watch", "Boat"]);
+        });
+
+        it("a sort of another game leaves the cards in their own order", () => {
+            mockSettingsState.sortBy = "colour";
+            mockSettingsState.activeTcg = "mtg";
+            expect(shown([...cards].reverse())).toEqual(["Watch", "Caller", "House", "Boat"]);
         });
     });
 

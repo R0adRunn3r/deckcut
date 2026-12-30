@@ -105,7 +105,7 @@ describe("CardbackFilterBar", () => {
         it("should render all source options in dropdown", () => {
             render(<CardbackFilterBar {...defaultProps} />);
             fireEvent.click(screen.getByText("Origin"));
-            expect(screen.getByText("Proxxied")).toBeTruthy();
+            expect(screen.getByText("Deckcut")).toBeTruthy();
             expect(screen.getByText("My Uploads")).toBeTruthy();
             expect(screen.getByText("MPC Autofill")).toBeTruthy();
         });
@@ -160,7 +160,7 @@ describe("CardbackFilterBar", () => {
         it("should call toggleOriginFilter for builtin", () => {
             render(<CardbackFilterBar {...defaultProps} />);
             fireEvent.click(screen.getByText("Origin"));
-            fireEvent.click(screen.getByText("Proxxied"));
+            fireEvent.click(screen.getByText("Deckcut"));
             expect(defaultProps.toggleOriginFilter).toHaveBeenCalledWith("builtin");
         });
 
@@ -211,7 +211,7 @@ describe("CardbackFilterBar", () => {
             render(<CardbackFilterBar {...defaultProps} filters={filters} />);
             fireEvent.click(screen.getByText("Origin"));
             expect(screen.getByText("MPC Autofill").closest('label')?.querySelector('input')).toBeChecked();
-            expect(screen.getByText("Proxxied").closest('label')?.querySelector('input')).toBeChecked();
+            expect(screen.getByText("Deckcut").closest('label')?.querySelector('input')).toBeChecked();
         });
     });
 

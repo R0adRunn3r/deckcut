@@ -10,9 +10,10 @@ import {
     RefreshCw,
     Check,
 } from "lucide-react";
-import { CardGrid } from "../common";
+import { CardGrid } from "../common/CardGrid";
 import { CardImageSvg } from "../common/CardImageSvg";
-import { CONSTANTS } from "@/constants/commonConstants";
+import { cardAspectRatioCss, useCardSize } from "@/hooks/useCardSize";
+import { BUILT_IN_BLEED_MM, cornerRadiusCss } from "@/helpers/cardSize";
 import { ScryfallAutocompleteInput } from "../common/ScryfallAutocompleteInput";
 import { UploadLibraryFilterBar } from "../common/CardArtFilterBar/UploadLibraryFilterBar";
 import {
@@ -25,9 +26,13 @@ import {
     type UploadLibraryItem,
     type UploadLibrarySortKey,
 } from "@/helpers/uploadLibrary";
-import { getCardByName } from "@/helpers/scryfallApi";
+import { gameModule } from "@/games/registry";
+import type { GameId } from "@/games/types";
+import { projectGameOf } from "@/games/legacy";
+import { useSettingsStore } from "@/store/settings";
 import { useToastStore } from "@/store/toast";
 import { useUserPreferencesStore } from "@/store";
+import { tileFocusClass } from "@/hooks/useRovingTiles";
 import type { ScryfallCard } from "../../../../shared/types";
 import { ManaIcon, type ManaSymbol } from "../common/ManaIcon";
 
@@ -36,6 +41,8 @@ interface TileActionButtonsProps {
     isLinked: boolean;
     backPartner: UploadLibraryItem | undefined;
     mode: UploadLibraryGridMode;
+    /** The game's catalogue can match a picture's name to a card */
+    canIdentify: boolean;
     onFavorite: (hash: string) => void;
     onIdentify: (hash: string, query: string) => void;
     onRename: (hash: string, name: string) => void;
@@ -47,17 +54,21 @@ function TileActionButtons({
     isLinked,
     backPartner,
     mode,
+    canIdentify,
     onFavorite,
     onIdentify,
     onRename,
     onDelete,
     onUnlink,
 }: TileActionButtonsProps) {
+    // In the artwork modal the arrow keys move between tiles, so a tile's controls are out of the tab order
+    const control = mode === "editor" ? {} : { tabIndex: -1, "data-tile-control": "" };
     return (
         <div
-            className={`absolute right-1 flex flex-col gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20 ${isLinked && backPartner ? "top-8" : "top-1"}`}
+            className={`absolute right-1 flex flex-col gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 transition-opacity z-20 ${isLinked && backPartner ? "top-8" : "top-1"}`}
         >
             <button
+                {...control}
                 onClick={(e) => {
                     e.stopPropagation();
                     onFavorite(displayItem.hash);
@@ -71,7 +82,8 @@ function TileActionButtons({
                     className={`w-3.5 h-3.5 ${displayItem.isFavorite ? "fill-yellow-400 text-yellow-400" : "text-gray-700"}`}
                 />
             </button>
-            <button
+            {canIdentify && <button
+                {...control}
                 onClick={(e) => {
                     e.stopPropagation();
                     onIdentify(
@@ -83,8 +95,9 @@ function TileActionButtons({
                 title={displayItem.canonicalCardName ? "Update ID" : "Identify card"}
             >
                 <Fingerprint className="w-3.5 h-3.5" />
-            </button>
+            </button>}
             <button
+                {...control}
                 onClick={(e) => {
                     e.stopPropagation();
                     onRename(displayItem.hash, displayItem.displayName);
@@ -95,6 +108,7 @@ function TileActionButtons({
                 <Pencil className="w-3.5 h-3.5" />
             </button>
             <button
+                {...control}
                 onClick={(e) => {
                     e.stopPropagation();
                     onDelete(displayItem.hash);
@@ -106,11 +120,12 @@ function TileActionButtons({
             </button>
             {isLinked && mode === "editor" && (
                 <button
+                    {...control}
                     onClick={(e) => {
                         e.stopPropagation();
                         onUnlink(displayItem.hash);
                     }}
-                    className="w-6 h-6 flex items-center justify-center rounded-sm bg-white text-gray-700 hover:bg-orange-100 hover:text-orange-600"
+                    className="w-6 h-6 flex items-center justify-center rounded-sm bg-white text-gray-700 hover:bg-gray-200 hover:text-gray-900"
                     title="Unlink faces"
                 >
                     <Unlink className="w-3.5 h-3.5" />
@@ -121,6 +136,7 @@ function TileActionButtons({
 }
 
 interface TileIdentifyOverlayProps {
+    suggest: (prefix: string, signal?: AbortSignal) => Promise<string[]>;
     displayItem: UploadLibraryItem;
     matchingQuery: string;
     matchedCardResult: ScryfallCard | null;
@@ -129,6 +145,7 @@ interface TileIdentifyOverlayProps {
     onClose: () => void;
 }
 function TileIdentifyOverlay({
+    suggest,
     displayItem,
     matchingQuery,
     matchedCardResult,
@@ -136,9 +153,11 @@ function TileIdentifyOverlay({
     onUnmatch,
     onClose,
 }: TileIdentifyOverlayProps) {
+    const tileRadius = cornerRadiusCss(useCardSize());
     return (
-        <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center p-2 z-30" style={{ borderRadius: CONSTANTS.CORNER_RADIUS_CSS }}>
+        <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center p-2 z-30" style={{ borderRadius: tileRadius }}>
             <ScryfallAutocompleteInput
+                suggest={suggest}
                 initialValue={matchingQuery}
                 onSelect={(name) => onMatchCard(displayItem.hash, name)}
                 onCancel={onClose}
@@ -219,19 +238,22 @@ function TileFlipButton({
     onToggleFlip,
 }: TileFlipButtonProps) {
     return (
-        <div
+        <button
+            type="button"
+            tabIndex={-1}
+            data-tile-control=""
             onClick={(e) => {
                 e.stopPropagation();
                 onToggleFlip(uploadHash);
             }}
-            className={`absolute right-1 top-1 w-6 h-6 rounded-sm flex items-center justify-center cursor-pointer group-hover:opacity-100 select-none z-20 transition-colors ${isFlipped
+            className={`no-active-translate absolute right-1 top-1 w-6 h-6 rounded-sm flex items-center justify-center cursor-pointer group-hover:opacity-100 select-none z-20 transition-colors ${isFlipped
                 ? "bg-blue-500 text-white opacity-100"
                 : "bg-white text-gray-700 opacity-50 hover:bg-gray-100"
                 }`}
             title={isFlipped ? "Show front" : "Show back"}
         >
             <RefreshCw className="w-3.5 h-3.5" />
-        </div>
+        </button>
     );
 }
 
@@ -254,6 +276,8 @@ export interface UploadLibraryGridProps {
     pendingRenameHash?: string | null;
     onPendingActionHandled?: () => void;
     selectedFace?: "front" | "back";
+    /** The game the pictures are used for; the project's by default */
+    game?: GameId;
 }
 
 export function UploadLibraryGrid({
@@ -273,7 +297,9 @@ export function UploadLibraryGrid({
     pendingRenameHash,
     onPendingActionHandled,
     selectedFace,
+    game,
 }: UploadLibraryGridProps) {
+    const tile = useCardSize();
     const [sortBy, setSortBy] = useState<UploadLibrarySortKey>("date");
     const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
     const [typeFilters, setTypeFilters] = useState<string[]>([]);
@@ -291,6 +317,13 @@ export function UploadLibraryGrid({
     useEffect(() => {
         setFlippedHashes(new Set());
     }, [selectedFace]);
+    const projectGame = useSettingsStore((state) => projectGameOf(state));
+    const catalogue = gameModule(game ?? projectGame).catalogue;
+    const identify = catalogue?.identify;
+    const suggest = useCallback(
+        (prefix: string, signal?: AbortSignal) => catalogue?.suggest?.(prefix, signal) ?? Promise.resolve([]),
+        [catalogue],
+    );
     const [matchedCardResult, setMatchedCardResult] =
         useState<ScryfallCard | null>(null);
 
@@ -322,25 +355,31 @@ export function UploadLibraryGrid({
         }
     }, [pendingRenameHash, itemsMap, onPendingActionHandled]);
 
-    // Pre-fetch matched card data when opening match dialog
     useEffect(() => {
         if (!matchingHash) {
             setMatchedCardResult(null);
             return;
         }
         const item = itemsMap.get(matchingHash);
-        if (item?.canonicalCardName) {
-            getCardByName(item.canonicalCardName).then((card) => {
-                if (card) {
-                    setMatchedCardResult((prev) =>
-                        prev?.name === card.name ? prev : card
-                    );
-                }
-            });
-        } else {
+        if (!item?.canonicalCardName || !identify) {
             setMatchedCardResult(null);
+            return;
         }
-    }, [matchingHash, itemsMap]);
+        // An answer is dropped once another picture is being matched
+        let left = false;
+        identify(item.canonicalCardName).then((card) => {
+            if (card && !left) {
+                setMatchedCardResult((prev) =>
+                    prev?.name === card.name ? prev : card
+                );
+            }
+        }, () => {
+            // Unknown card or unreachable catalogue: the user can still search for the name
+        });
+        return () => {
+            left = true;
+        };
+    }, [matchingHash, itemsMap, identify]);
 
     const userSort = useUserPreferencesStore(
         (s) => s.preferences?.uploadLibrarySort
@@ -389,7 +428,7 @@ export function UploadLibraryGrid({
             }
             result = sortUploadLibraryItems([...result, ...extras], sortBy, sortDir);
         }
-        // Hide back faces that are linked (they are shown via the front face)
+        // A linked back face is shown with its front
         result = result.filter((item) => {
             if (item.linkedFrontHash && !item.linkedBackHash) {
                 const frontPartner = itemsMap.get(item.linkedFrontHash);
@@ -474,7 +513,7 @@ export function UploadLibraryGrid({
                 return;
             await deleteUploadLibraryItem(hash);
             await onRefresh();
-            useToastStore.getState().showSuccessToast("Upload deleted");
+            useToastStore.getState().showDoneToast("Upload deleted");
         },
         [onRefresh]
     );
@@ -482,8 +521,8 @@ export function UploadLibraryGrid({
     const handleMatchCard = useCallback(
         async (hash: string, cardName: string) => {
             const trimmed = cardName.trim();
-            if (!trimmed) return;
-            const card = await getCardByName(trimmed);
+            if (!trimmed || !identify) return;
+            const card = await identify(trimmed);
             if (card) {
                 const item = itemsMap.get(hash);
                 const isLinkedDfc = item && (item.linkedFrontHash || item.linkedBackHash);
@@ -515,10 +554,10 @@ export function UploadLibraryGrid({
                 setMatchedCardResult(card);
                 setMatchingQuery(card.name);
                 await onRefresh();
-                useToastStore.getState().showSuccessToast(`Identified as ${card.name}`);
+                useToastStore.getState().showDoneToast(`Identified as ${card.name}`);
             }
         },
-        [onRefresh, itemsMap]
+        [onRefresh, itemsMap, identify]
     );
 
     const handleUnmatch = useCallback(
@@ -624,9 +663,9 @@ export function UploadLibraryGrid({
         let tabBaseFlipped = false;
         if (mode === "artwork-modal" && selectedFace) {
             if (selectedFace === "front") {
-                tabBaseFlipped = !!upload.linkedFrontHash; // If tile is back face, flip it to show front
+                tabBaseFlipped = !!upload.linkedFrontHash; // the tile is a back face
             } else {
-                tabBaseFlipped = !!upload.linkedBackHash; // If tile is front face, flip it to show back
+                tabBaseFlipped = !!upload.linkedBackHash; // the tile is a front face
             }
         }
 
@@ -658,8 +697,10 @@ export function UploadLibraryGrid({
         return (
             <div
                 key={upload.hash}
-                className="relative group cursor-pointer"
+                className={`relative group cursor-pointer ${tileFocusClass}`}
+                style={{ borderRadius: cornerRadiusCss(tile) }}
                 data-testid="upload-library-item"
+                {...(mode === "editor" ? {} : { "data-tile": "", role: "button", tabIndex: -1, "aria-pressed": !!isArtSelected, "aria-label": displayName })}
                 onClick={(e) => handleTileClick(upload, displayItem, e)}
                 onContextMenu={(e) => {
                     if (mode === "editor" && onContextMenu) {
@@ -671,8 +712,8 @@ export function UploadLibraryGrid({
                 <div
                     className="relative w-full overflow-hidden"
                     style={{
-                        aspectRatio: "63 / 88",
-                        borderRadius: CONSTANTS.CORNER_RADIUS_CSS,
+                        aspectRatio: cardAspectRatioCss(tile),
+                        borderRadius: cornerRadiusCss(tile),
                         ...(isArtSelected
                             ? { outline: `${Math.max(2, Math.round(4 * cardSize))}px solid rgb(34 197 94)` }
                             : isDisplaySelected
@@ -685,9 +726,9 @@ export function UploadLibraryGrid({
                             url={displayImage}
                             id={`upload-${upload.hash}`}
                             bleed={{
-                                amountMm: 3.175,
-                                sourceWidthMm: 69.35,
-                                sourceHeightMm: 94.35,
+                                amountMm: BUILT_IN_BLEED_MM,
+                                sourceWidthMm: tile.widthMm + 2 * BUILT_IN_BLEED_MM,
+                                sourceHeightMm: tile.heightMm + 2 * BUILT_IN_BLEED_MM,
                             }}
                             rounded={true}
                         />
@@ -732,7 +773,10 @@ export function UploadLibraryGrid({
                                 onKeyDown={(e) => {
                                     if (e.key === "Enter")
                                         handleRename(displayItem.hash, editingName);
-                                    if (e.key === "Escape") setEditingHash(null);
+                                    if (e.key === "Escape") {
+                                        e.stopPropagation(); // the modal stays open
+                                        setEditingHash(null);
+                                    }
                                 }}
                                 onClick={(e) => e.stopPropagation()}
                                 autoFocus
@@ -757,6 +801,7 @@ export function UploadLibraryGrid({
                         isLinked={isLinked}
                         backPartner={backPartner}
                         mode={mode}
+                        canIdentify={!!identify}
                         onFavorite={handleToggleFavorite}
                         onIdentify={handleStartIdentify}
                         onRename={handleStartRename}
@@ -765,6 +810,7 @@ export function UploadLibraryGrid({
                     />
                     {matchingHash === displayItem.hash && (
                         <TileIdentifyOverlay
+                            suggest={suggest}
                             displayItem={displayItem}
                             matchingQuery={matchingQuery}
                             matchedCardResult={matchedCardResult}

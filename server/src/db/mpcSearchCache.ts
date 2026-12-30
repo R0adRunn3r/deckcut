@@ -1,11 +1,6 @@
 import { getDatabase } from './db.js';
 import { debugLog } from '../utils/debug.js';
 
-/**
- * MPC Search Cache - Server-side caching for MPC Autofill search results.
- * Uses SQLite with hybrid TTL + LRU eviction strategy.
- */
-
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_CACHE_ENTRIES = 10000;
 
@@ -29,10 +24,7 @@ interface CacheRow {
     cached_at: number;
 }
 
-/**
- * Get cached MPC search results if fresh (< 24h old).
- * Returns null if not cached or expired.
- */
+/** Returns null when not cached or expired. */
 export function getCachedMpcSearch(
     query: string,
     cardType: string
@@ -54,9 +46,7 @@ export function getCachedMpcSearch(
             return null;
         }
 
-        // Check if expired
         if (row.cached_at < expiryTime) {
-            // Delete expired entry
             db.prepare('DELETE FROM mpc_search_cache WHERE query = ? AND card_type = ?')
                 .run(normalizedQuery, cardType);
             return null;
@@ -69,10 +59,6 @@ export function getCachedMpcSearch(
     }
 }
 
-/**
- * Store MPC search results in cache.
- * Automatically trims oldest entries if over limit (every 100 inserts).
- */
 let insertsSinceCleanup = 0;
 
 export function cacheMpcSearch(
@@ -92,7 +78,7 @@ export function cacheMpcSearch(
 
         stmt.run(normalizedQuery, cardType, JSON.stringify(cards), now);
 
-        // Batch trim - only every 100 inserts to reduce overhead
+        // Trimming counts the whole table, so only every 100 inserts
         insertsSinceCleanup++;
         if (insertsSinceCleanup >= 100) {
             trimMpcCacheIfNeeded();
@@ -103,10 +89,6 @@ export function cacheMpcSearch(
     }
 }
 
-/**
- * Trim cache if over MAX_CACHE_ENTRIES.
- * Deletes oldest entries first (LRU eviction).
- */
 function trimMpcCacheIfNeeded(): void {
     try {
         const db = getDatabase();
@@ -116,7 +98,6 @@ function trimMpcCacheIfNeeded(): void {
         if (countResult.count > MAX_CACHE_ENTRIES) {
             const toDelete = countResult.count - MAX_CACHE_ENTRIES;
 
-            // Delete oldest entries
             db.prepare(`
                 DELETE FROM mpc_search_cache
                 WHERE rowid IN (
@@ -130,41 +111,5 @@ function trimMpcCacheIfNeeded(): void {
         }
     } catch (error) {
         debugLog('[MPC Cache] Failed to trim cache:', (error as Error).message);
-    }
-}
-
-/**
- * Get cache statistics for logging/debugging.
- */
-export function getMpcCacheStats(): { count: number; oldestTimestamp: number | null } {
-    try {
-        const db = getDatabase();
-
-        const countResult = db.prepare('SELECT COUNT(*) as count FROM mpc_search_cache').get() as { count: number };
-        const oldestResult = db.prepare('SELECT MIN(cached_at) as oldest FROM mpc_search_cache').get() as { oldest: number | null };
-
-        return {
-            count: countResult.count,
-            oldestTimestamp: oldestResult.oldest,
-        };
-    } catch {
-        return { count: 0, oldestTimestamp: null };
-    }
-}
-
-/**
- * Clear all expired entries from cache.
- * Can be called periodically for maintenance.
- */
-export function clearExpiredMpcCache(): number {
-    try {
-        const db = getDatabase();
-        const expiryTime = Date.now() - CACHE_TTL_MS;
-
-        const result = db.prepare('DELETE FROM mpc_search_cache WHERE cached_at < ?').run(expiryTime);
-        return result.changes;
-    } catch (error) {
-        debugLog('[MPC Cache] Failed to clear expired entries:', (error as Error).message);
-        return 0;
     }
 }

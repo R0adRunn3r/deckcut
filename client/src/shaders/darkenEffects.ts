@@ -1,10 +1,4 @@
-/**
- * Shared GLSL shader logic for darken pixel effects.
- * Used by:
- * - CardCanvas (Editor)
- * - PixiVirtualCanvas (Page View)
- * - PDF Export (Worker)
- */
+/** GLSL darkening, shared by the card editor, the page view and the PDF export so they look the same. */
 
 export const DARKEN_UNIFORMS_GLSL = `
 // Darken parameters

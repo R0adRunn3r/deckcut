@@ -1,15 +1,24 @@
 import { useState } from "react";
 import { Button, Checkbox } from "flowbite-react";
 import { Search, Filter, Image, Settings } from "lucide-react";
-import { ToggleButtonGroup, ArtSourceToggle, FloatingZoomPanel, CardArtContent } from "../common";
+import { ToggleButtonGroup, ArtSourceToggle, FloatingZoomPanel } from "../common";
+import { CardArtContent } from "../common/CardArtContent";
 import type { ArtSource } from "../common/ArtSourceToggle";
 import type { UploadLibraryItem } from '@/helpers/uploadLibrary';
 import { CardbackLibrary } from "./CardbackLibrary";
 import { DefaultCardbackCheckbox } from "./DefaultCardbackCheckbox";
-import { ImageSource, type CardOption, type PrintInfo } from "../../../../shared/types";
+import { ImageSource, type CardOption } from "../../../../shared/types";
 import type { MpcAutofillCard } from "@/helpers/mpcAutofillApi";
+import type { GameId, Printing } from "@/games/types";
+import { gameModule, hasCatalogue } from "@/games/registry";
+import { CATALOGUE_TAB, SECOND_TAB } from "@/games/artTabs";
+import { PictureNotice } from "../Games/PictureNotice";
+import { askedOf, askedOfPrint, useCataloguePrintings } from "@/hooks/useCataloguePrintings";
+import { useSelectionStore } from "@/store/selection";
+import { useLiveQuery } from "dexie-react-hooks";
+import { chooseStrings } from "./strings";
+import { othersWaitingWith } from "./waitingCards";
 
-/** SVG icon for the MTG cardback button */
 function CardbackIcon() {
     return (
         <svg className="h-6 w-5 mr-2" viewBox="0 0 50 70" fill="none">
@@ -26,24 +35,27 @@ export interface ArtworkTabContentProps {
     linkedBackCard: CardOption | undefined;
     selectedFace: 'front' | 'back';
     isDFC: boolean;
-    previewCardData: unknown;
+    /** The printing that is replacing the card, while it is applied */
+    previewCardData: Printing | null;
     showCardbackLibrary: boolean;
     setShowCardbackLibrary: (val: boolean) => void;
     applyToAll: boolean;
     setApplyToAll: (val: boolean) => void;
+    /** Whether the other cards that await the same choice get it too */
+    withOthersWaiting?: boolean;
+    setWithOthersWaiting?: (val: boolean) => void;
     tabLabels: { front: string; back: string };
     defaultCardbackId: string;
     hasUploadLibraryItems: boolean;
     displayName?: string;
-    displayImageUrls?: string[];
-    displayPrints?: PrintInfo[];
     displaySelectedArtId: string | undefined;
     finalProcessedDisplayUrl: string | null;
     zoomLevel: number;
     onOpenSearch: () => void;
     onSelectCardback: (id: string, name: string) => void;
     onSetAsDefaultCardback: (id: string, name: string) => void;
-    onSelectArtwork: (url: string, cardName?: string, specificPrint?: { set: string; number: string }) => void;
+    /** `face`: the one shown. `amongCards`: the pictures were of several cards, and the card becomes the chosen one */
+    onSelectPrinting: (print: Printing, face: 0 | 1, amongCards?: boolean) => void;
     onSelectMpcArt: (card: MpcAutofillCard) => void;
     onSelectUploadLibraryArt?: (upload: UploadLibraryItem) => void;
     onClose: () => void;
@@ -51,21 +63,17 @@ export interface ArtworkTabContentProps {
     onExecuteDelete: (cardbackId: string) => Promise<void>;
     artSource: ArtSource;
     setArtSource: (source: ArtSource) => void;
-    /** External control for filters collapsed state (mobile landscape) */
     mpcFiltersCollapsed?: boolean;
     onMpcFiltersCollapsedChange?: (collapsed: boolean) => void;
-    // New props for mobile landscape toggle relocation
     activeTab?: 'artwork' | 'settings';
     setActiveTab?: (tab: 'artwork' | 'settings') => void;
     setSelectedFace?: (face: 'front' | 'back') => void;
     setZoomLevel?: (level: number) => void;
     showCardbackButtonProp?: boolean;
+    /** A game without a catalogue offers only the user's own pictures and the card backs */
+    cardGame?: GameId;
 }
 
-/**
- * The Artwork tab content - search, cardback toggle, apply-to-all, and image grids.
- * Renders CardArtContent or CardbackLibrary based on state.
- */
 export function ArtworkTabContent({
     modalCard,
     linkedBackCard,
@@ -76,18 +84,19 @@ export function ArtworkTabContent({
     setShowCardbackLibrary,
     applyToAll,
     setApplyToAll,
+    withOthersWaiting = true,
+    setWithOthersWaiting,
     tabLabels,
     defaultCardbackId,
     hasUploadLibraryItems,
     displayName,
-    displayPrints,
     displaySelectedArtId,
     finalProcessedDisplayUrl,
     zoomLevel,
     onOpenSearch,
     onSelectCardback,
     onSetAsDefaultCardback,
-    onSelectArtwork,
+    onSelectPrinting,
     onSelectMpcArt,
     onSelectUploadLibraryArt,
     onClose,
@@ -100,9 +109,9 @@ export function ArtworkTabContent({
     setSelectedFace,
     setZoomLevel,
     showCardbackButtonProp,
+    cardGame,
 }: ArtworkTabContentProps) {
     const [mpcFiltersCollapsed, onMpcFiltersCollapsedChange] = useState(() => {
-        // Default: Hidden on mobile (true), Visible on desktop (false)
         if (typeof window !== 'undefined') {
             return window.innerWidth < 1024;
         }
@@ -110,23 +119,43 @@ export function ArtworkTabContent({
     });
     const [activeFilterCount, setActiveFilterCount] = useState(0);
 
-    // Update filter visibility on resize if needed (optional - skipping for now to respect user choice)
-
-    // Determine content visibility
     const isUsingCardbackLibrary = linkedBackCard?.imageId ? (linkedBackCard.source === ImageSource.Cardback || linkedBackCard.imageId.startsWith('cardback_')) : false;
-    const showCardbackButton = showCardbackButtonProp !== undefined ? showCardbackButtonProp : (selectedFace === 'back' && !isDFC && linkedBackCard && !isUsingCardbackLibrary && !showCardbackLibrary);
-    const showCardbackLibraryGrid = selectedFace === 'back' && !isDFC && !previewCardData && (!linkedBackCard || isUsingCardbackLibrary || showCardbackLibrary);
-    const showArtworkGrid = selectedFace === 'front' || isDFC || (linkedBackCard && !isUsingCardbackLibrary && !showCardbackLibrary) || (selectedFace === 'back' && !!previewCardData);
+    // A single-faced card's back is chosen in the card back library, unless it has a picture of its own;
+    // a two-faced card always lists its second face's pictures
+    const backHasPictures = isDFC || (!!linkedBackCard && !isUsingCardbackLibrary);
+    const showCardbackButton = !showCardbackLibrary && (showCardbackButtonProp ?? (selectedFace === 'back' && backHasPictures));
+    const showCardbackLibraryGrid = selectedFace === 'back' && !previewCardData && (showCardbackLibrary || !backHasPictures);
+    const showArtworkGrid = !showCardbackLibraryGrid;
+
+    const othersWaiting = useLiveQuery(async () => (modalCard?.awaitsChoice ? (await othersWaitingWith(modalCard)).length : 0), [modalCard], 0);
+    // With several cards selected, a choice applies to the selection
+    const selectionDecides = useSelectionStore((state) => state.selectedCards.size > 1 && !!modalCard && state.selectedCards.has(modalCard.uuid));
+
+    // What would search a missing catalogue or second source is not mounted at all
+    const catalogue = cardGame === undefined || hasCatalogue(cardGame);
+    const secondSource = catalogue && gameModule(cardGame).sources.length > 1;
+    // For the back of a two-faced card the catalogue is asked for the front's printings,
+    // while the community source lists the second face under its own name
+    const secondFace = isDFC && selectedFace === 'back';
+    const shownName = displayName || modalCard?.name || '';
+    const ofFront = secondFace && !previewCardData;
+    const catalogueQuery = ofFront ? modalCard?.name ?? '' : shownName;
+    // Tells apart cards that share a name, in the games that have them
+    const listedCard = !ofFront && selectedFace === 'back' && linkedBackCard ? linkedBackCard : modalCard;
+    const asked = previewCardData ? askedOfPrint(previewCardData) : askedOf(listedCard);
+    const namesAreShared = catalogue && gameModule(cardGame).catalogue?.sharedNames === 'ask';
+    const listed = useCataloguePrintings(cardGame ?? '', catalogueQuery, !!cardGame && namesAreShared && showArtworkGrid, asked);
 
     if (!modalCard) return null;
 
-    const cardName = selectedFace === 'back' ? tabLabels.back : tabLabels.front;
+    const waits = !!modalCard.awaitsChoice && selectedFace === 'front';
+    const secondSourceQuery = secondFace ? tabLabels.back : shownName;
+    // Uploads are searched by the same name, except a back that is itself an upload: by its own
+    const uploadsQuery = secondFace && !linkedBackCard?.isUserUpload ? tabLabels.back : shownName;
 
     return (
         <div className="flex flex-col flex-1 min-h-0 rounded-b-2xl overflow-hidden">
-            {/* Header */}
             <header className="flex-none bg-white dark:bg-gray-700 p-6 pb-4 space-y-4">
-                {/* Mobile Landscape Only: Toggles moved from Sidebar */}
                 <div className="hidden max-lg:landscape:flex gap-2 mb-2">
                     <div className="flex-1">
                         <ToggleButtonGroup
@@ -137,9 +166,7 @@ export function ArtworkTabContent({
                             value={selectedFace}
                             onChange={(val) => {
                                 setSelectedFace?.(val);
-                                if (val === 'back' && !linkedBackCard && !isDFC) {
-                                    setShowCardbackLibrary(true);
-                                } else if (val === 'back' && linkedBackCard && isUsingCardbackLibrary) {
+                                if (val === 'back' && !backHasPictures) {
                                     setShowCardbackLibrary(true);
                                 }
                             }}
@@ -157,7 +184,6 @@ export function ArtworkTabContent({
                     </div>
                 </div>
 
-                {/* Mobile Landscape Only: Cardback Button (Relocated) */}
                 {showCardbackButton && (
                     <Button color="light" onClick={() => setShowCardbackLibrary(true)} title="Use a cardback from the library instead" className="w-full">
                         <CardbackIcon />
@@ -166,7 +192,17 @@ export function ArtworkTabContent({
                 )}
 
 
-                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                {(!waits || (othersWaiting > 0 && !selectionDecides)) && <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                    {waits ? (
+                        <label className="flex items-center gap-2 cursor-pointer pointer-coarse:min-h-11">
+                            <Checkbox
+                                checked={withOthersWaiting}
+                                onChange={(e) => setWithOthersWaiting?.(e.target.checked)}
+                                className="size-5"
+                            />
+                            <span className="text-base dark:text-white">{chooseStrings.alsoFor(othersWaiting, modalCard.name)}</span>
+                        </label>
+                    ) : (
                     <label className="flex items-center gap-2 cursor-pointer">
                         <Checkbox
                             checked={applyToAll}
@@ -174,8 +210,9 @@ export function ArtworkTabContent({
                             className="size-5"
                             data-testid="apply-to-all-checkbox"
                         />
-                        <span className="text-base dark:text-white">Apply to all cards named "{cardName}"</span>
+                        <span className="text-base dark:text-white">Apply to all cards named "{modalCard.name}"</span>
                     </label>
+                    )}
 
                     {selectedFace === 'back' && linkedBackCard && (
                         <div className="flex items-center gap-2">
@@ -186,10 +223,28 @@ export function ArtworkTabContent({
                             />
                         </div>
                     )}
-                </div>
+                </div>}
+
+                {listed.choice && artSource === CATALOGUE_TAB && (
+                    <p className="text-sm text-gray-700 dark:text-gray-200">{chooseStrings.above(listed.choice, listed.prints.length, catalogueQuery)}</p>
+                )}
+
+                {showCardbackLibraryGrid && linkedBackCard && isUsingCardbackLibrary && (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+                        {linkedBackCard.imageId !== defaultCardbackId && (
+                            <Button size="sm" color="light" className="shrink-0" onClick={() => onSetAsDefaultCardback(linkedBackCard.imageId!, linkedBackCard.name)}>
+                                Set as default cardback
+                            </Button>
+                        )}
+                        <span className="text-sm text-gray-600 dark:text-gray-300">
+                            {linkedBackCard.imageId === defaultCardbackId
+                                ? "This is the default cardback of the project: every card that uses the default has it."
+                                : "For the whole project: every card that uses the default cardback changes with it."}
+                        </span>
+                    </div>
+                )}
             </header>
 
-            {/* Content */}
             <main className="relative flex-1 pt-0 flex flex-col overflow-hidden min-h-0">
                 {showCardbackLibraryGrid && (
                     <CardbackLibrary
@@ -208,18 +263,23 @@ export function ArtworkTabContent({
                 }
 
                 {
-                    showArtworkGrid && (
-                        <div className={artSource === 'scryfall' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+                    showArtworkGrid && catalogue && (
+                        <div className={artSource === CATALOGUE_TAB ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
                             <CardArtContent
-                                artSource="scryfall"
+                                key={cardGame}
+                                game={cardGame}
+                                artSource={CATALOGUE_TAB}
                                 mode="prints"
-                                query={displayName || modalCard.name || ''}
-                                initialPrints={displayPrints}
+                                query={catalogueQuery}
+                                card={asked}
+                                cardSize={zoomLevel}
+                                face={secondFace ? 1 : 0}
                                 selectedArtId={displaySelectedArtId}
                                 processedDisplayUrl={finalProcessedDisplayUrl}
-                                onSelectCard={(name, url, print) => onSelectArtwork(url || '', name, print)}
+                                onSelectCard={() => { }}
+                                onSelectPrinting={listed.choice ? (print, face) => onSelectPrinting(print, face, true) : onSelectPrinting}
                                 containerClassStyle="flex-1 h-full"
-                                isActive={artSource === 'scryfall'}
+                                isActive={artSource === CATALOGUE_TAB}
                                 cardTypeLine={modalCard.type_line}
                                 filtersCollapsed={mpcFiltersCollapsed}
                                 onFilterCountChange={setActiveFilterCount}
@@ -228,25 +288,26 @@ export function ArtworkTabContent({
                     )
                 }
 
-                {/* MPC content - always rendered when showArtworkGrid is true, hidden via CSS to preserve state */}
+                {/* Hidden with CSS rather than unmounted, to keep its state */}
                 {
-                    showArtworkGrid && (
-                        <div className={artSource === 'mpc' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+                    showArtworkGrid && secondSource && (
+                        <div className={artSource === SECOND_TAB ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
                             <CardArtContent
-                                artSource="mpc"
-                                query={displayName || modalCard.name || ''}
+                                key={cardGame}
+                                game={cardGame}
+                                artSource={SECOND_TAB}
+                                mode="prints"
+                                query={secondSourceQuery}
                                 cardSize={zoomLevel}
                                 selectedArtId={displaySelectedArtId}
-                                onSelectCard={(_name, url) => {
-                                    onSelectArtwork(url || '');
-                                }}
+                                onSelectCard={() => { }}
                                 onSelectMpcCard={onSelectMpcArt}
-                                onSwitchSource={() => setArtSource('scryfall')}
+                                onSwitchSource={() => setArtSource(CATALOGUE_TAB)}
                                 autoSearch={true}
                                 filtersCollapsed={mpcFiltersCollapsed}
                                 onFilterCountChange={setActiveFilterCount}
                                 containerClassStyle="flex-1 h-full"
-                                isActive={artSource === 'mpc'}
+                                isActive={artSource === SECOND_TAB}
                                 cardTypeLine={modalCard.type_line}
                             />
                         </div>
@@ -256,10 +317,11 @@ export function ArtworkTabContent({
                 {showArtworkGrid && (
                     <div className={artSource === 'upload-library' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
                         <CardArtContent
+                            game={cardGame}
                             artSource="upload-library"
-                            query={displayName || modalCard.name || ''}
+                            query={uploadsQuery}
                             cardSize={zoomLevel}
-                            onSelectCard={(_name, url) => onSelectArtwork(url || '')}
+                            onSelectCard={() => { }}
                             onUploadLibraryItemSelect={onSelectUploadLibraryArt}
                             containerClassStyle="flex-1 h-full"
                             isActive={artSource === 'upload-library'}
@@ -269,7 +331,6 @@ export function ArtworkTabContent({
                         />
                     </div>
                 )}
-                {/* Floating Zoom Controls - Desktop only */}
                 {(showArtworkGrid || showCardbackLibraryGrid) && setZoomLevel && (
                     <FloatingZoomPanel
                         zoom={zoomLevel}
@@ -281,29 +342,28 @@ export function ArtworkTabContent({
                 )}
             </main>
 
-            {/* Footer - always visible, but toggle and filter are hidden when in cardback library mode */}
             <footer className="flex-none p-4 bg-white dark:bg-gray-700 border-t border-gray-200 dark:border-gray-600 flex flex-col gap-2">
-                {/* Source toggle - mobile portrait only (desktop has inline toggle, landscape has sidebar toggle) */}
+                {/* Mobile portrait only: desktop has it inline, landscape in the sidebar */}
                 {!showCardbackLibraryGrid && (
                     <div className="lg:hidden max-lg:landscape:hidden">
                         <ArtSourceToggle
                             value={artSource}
                             onChange={setArtSource}
                             showUploadLibrary={hasUploadLibraryItems}
+                            game={cardGame}
                             className="w-full"
                         />
                     </div>
                 )}
 
-                {/* Second row: Controls (filter + action button) */}
                 <div className="flex gap-2 items-center">
-                    {/* Desktop Only: Toggle inline (Landscape uses sidebar) - hidden for cardback library */}
                     {!showCardbackLibraryGrid && (
                         <div className="hidden lg:block">
                             <ArtSourceToggle
                                 value={artSource}
                                 onChange={setArtSource}
                                 showUploadLibrary={hasUploadLibraryItems}
+                                game={cardGame}
                                 vertical={false}
                             />
                         </div>
@@ -329,12 +389,16 @@ export function ArtworkTabContent({
                         </button>
                     )}
 
-                    {/* Search Button - shows for all sources including cardback library */}
-                    <Button className="flex-1" color="blue" onClick={onOpenSearch}>
-                        <Search className="w-4 h-4 mr-2" />
-                        Search for a different card...
-                    </Button>
+                    {catalogue && (
+                        <Button className="flex-1" color="blue" onClick={onOpenSearch}>
+                            <Search className="w-4 h-4 mr-2" />
+                            Search for a different card...
+                        </Button>
+                    )}
                 </div>
+
+                {/* The notice the picture source requires */}
+                {cardGame && catalogue && showArtworkGrid && artSource === CATALOGUE_TAB && <PictureNotice game={cardGame} />}
             </footer>
         </div >
     );

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pre-push hook for Proxxied
+# Pre-push hook for Deckcut
 # Warns when pushing tags directly instead of using the release script
 
 # Only warn for tag creation, not deletion

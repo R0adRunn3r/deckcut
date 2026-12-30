@@ -6,7 +6,7 @@ type UseZoomShortcutsProps = {
     minZoom?: number;
     maxZoom?: number;
     step?: number;
-    // Optional ref to attach wheel listener to specific element instead of window
+    // Element that receives the wheel listener; the window when absent
     targetRef?: React.RefObject<HTMLElement>;
 };
 
@@ -27,7 +27,7 @@ export function useZoomShortcuts({
                     e.preventDefault();
                     setZoom((z) => {
                         const next = Math.min(maxZoom, z + step);
-                        return parseFloat(next.toFixed(1)); // avoid FP errors
+                        return parseFloat(next.toFixed(1)); // avoid floating-point drift
                     });
                 } else if (e.key === "-") {
                     e.preventDefault();
@@ -45,7 +45,6 @@ export function useZoomShortcuts({
         const handleWheel = (e: WheelEvent) => {
             if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
-                // Wheel Up (negative deltaY) -> Zoom In
                 const direction = -Math.sign(e.deltaY);
                 const delta = direction * step;
 

@@ -50,6 +50,7 @@ const createMockGl = () => {
         linkProgram: vi.fn(),
         getProgramParameter: vi.fn(() => true),
         getProgramInfoLog: vi.fn(() => ""),
+        getActiveUniform: vi.fn(() => null),
         deleteShader: vi.fn(),
         deleteProgram: vi.fn(),
         getUniformLocation: vi.fn((_prog, name) => ({ name })),
@@ -62,6 +63,7 @@ const createMockGl = () => {
         enableVertexAttribArray: vi.fn(),
         vertexAttribPointer: vi.fn(),
         deleteVertexArray: vi.fn(),
+        flush: vi.fn(),
         deleteBuffer: vi.fn(),
         useProgram: vi.fn(),
         uniform1i: vi.fn(),
@@ -422,11 +424,14 @@ describe("cardCanvasWorker", () => {
 
             globalThis.OffscreenCanvas = MockOffscreenCanvas as unknown as typeof OffscreenCanvas;
 
+            vi.stubGlobal("createImageBitmap", vi.fn(async (source: ImageBitmap) => ({ width: source.width, height: source.height, close: vi.fn() })));
+
             // Reset the context manager so it picks up the mocked OffscreenCanvas
             resetEffectContextManager();
         });
 
         afterEach(() => {
+            vi.unstubAllGlobals();
             globalThis.OffscreenCanvas = originalOffscreenCanvas;
             vi.restoreAllMocks();
         });
@@ -439,6 +444,12 @@ describe("cardCanvasWorker", () => {
             const result = await renderCardWithOverridesWorker(mockBitmap, DEFAULT_RENDER_PARAMS);
 
             expect(result).toBeInstanceOf(Blob);
+        });
+
+        it("gives the shader plain colours, not ones multiplied by their opacity", async () => {
+            const face = { width: 100, height: 100 } as ImageBitmap;
+            await renderCardWithOverridesWorker(face, DEFAULT_RENDER_PARAMS);
+            expect(createImageBitmap).toHaveBeenCalledWith(face, { premultiplyAlpha: "none" });
         });
 
         it("should render and return a blob", async () => {
@@ -502,7 +513,8 @@ describe("cardCanvasWorker", () => {
             expect(glMock.deleteTexture).toHaveBeenCalled();
             expect(glMock.deleteBuffer).toHaveBeenCalled();
             expect(glMock.deleteVertexArray).toHaveBeenCalled();
-            expect(glMock.deleteProgram).toHaveBeenCalled();
+            // The program is kept for the next render in this context (webgl/programCache.ts)
+            expect(glMock.deleteProgram).not.toHaveBeenCalled();
         });
 
         it("should apply brightness adjustment", async () => {
@@ -570,7 +582,8 @@ describe("cardCanvasWorker", () => {
 
             // Verify cleanup was called
             expect(errorGl.deleteVertexArray).toHaveBeenCalled();
-            expect(errorGl.deleteProgram).toHaveBeenCalled();
+            // The program is kept for the next render in this context
+            expect(errorGl.deleteProgram).not.toHaveBeenCalled();
         });
     });
 });

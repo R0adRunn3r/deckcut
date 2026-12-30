@@ -1,7 +1,3 @@
-/**
- * ColorEffectsSection - Hue, Sepia, Tint, RGB/CMYK Balance, Tone Balance
- */
-
 import { memo } from 'react';
 import { StyledSlider } from '../../common/StyledSlider';
 import { ColorPicker } from '../../common/ColorPicker';
@@ -35,7 +31,6 @@ export const ColorEffectsSection = memo(function ColorEffectsSection({
                 displayMultiplier={100}
                 defaultValue={defaultParams.sepia}
             />
-            {/* Color Tint */}
             <div className="mt-2 pt-2 border-t border-gray-400 dark:border-gray-500">
                 <div className="text-xs text-gray-600 dark:text-gray-300 mb-2">Color Tint</div>
                 <ColorPicker
@@ -55,7 +50,6 @@ export const ColorEffectsSection = memo(function ColorEffectsSection({
                 displayMultiplier={100}
                 defaultValue={defaultParams.tintAmount}
             />
-            {/* RGB Balance */}
             <div className="mt-2 pt-2 border-t border-gray-400 dark:border-gray-500">
                 <div className="text-xs text-gray-600 dark:text-gray-300 mb-2">RGB Balance</div>
                 <StyledSlider
@@ -89,7 +83,6 @@ export const ColorEffectsSection = memo(function ColorEffectsSection({
                     defaultValue={defaultParams.blueBalance}
                 />
             </div>
-            {/* CMYK Balance */}
             <div className="mt-2 pt-2 border-t border-gray-400 dark:border-gray-500">
                 <div className="text-xs text-gray-600 dark:text-gray-300 mb-2">CMYK Balance</div>
                 <StyledSlider
@@ -133,7 +126,6 @@ export const ColorEffectsSection = memo(function ColorEffectsSection({
                     defaultValue={defaultParams.blackBalance}
                 />
             </div>
-            {/* Tone Balance */}
             <div className="mt-2 pt-2 border-t border-gray-400 dark:border-gray-500">
                 <div className="text-xs text-gray-600 dark:text-gray-300 mb-2">Tone Balance</div>
                 <StyledSlider

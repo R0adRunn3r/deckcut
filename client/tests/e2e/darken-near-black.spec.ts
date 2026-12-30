@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -8,7 +9,7 @@ const __dirname = path.dirname(__filename);
 test.describe('Darken Settings Feature', () => {
     test('should toggle darken mode setting', async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is too slow/flaky for this test');
-        await page.goto('/');
+        await openApp(page);
 
         // Upload a custom image via unified input
         const fileInput = page.locator('input#upload-images-unified');
@@ -37,7 +38,7 @@ test.describe('Darken Settings Feature', () => {
 
     test('should persist darken setting after reload', async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is too slow/flaky for this test');
-        await page.goto('/');
+        await openApp(page);
 
         // Find the darken mode select and change it
         const darkenModeSelect = page.locator('select').filter({ has: page.locator('option:has-text("No Darkening")') });

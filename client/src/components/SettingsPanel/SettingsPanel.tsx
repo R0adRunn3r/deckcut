@@ -13,9 +13,13 @@ type Props = {
     mobile?: boolean;
     badge?: number;
     onClearBadge?: () => void;
+    /** A word in the header, such as "New" */
+    tag?: string;
+    /** Called on any pointer or key use of the panel's contents */
+    onInteract?: () => void;
 };
 
-export function SettingsPanel({ id, title, isOpen, onToggle, children, icon: Icon, mobile, badge, onClearBadge }: Props) {
+export function SettingsPanel({ id, title, isOpen, onToggle, children, icon: Icon, mobile, badge, onClearBadge, tag, onInteract }: Props) {
     const {
         attributes,
         listeners,
@@ -70,10 +74,17 @@ export function SettingsPanel({ id, title, isOpen, onToggle, children, icon: Ico
                         <X className="w-4 h-4" />
                     </button>
                 )}
+                {tag && (
+                    <span className="ml-auto rounded-full border border-gray-300 bg-white px-2 py-px text-[11px] font-semibold tracking-wide text-gray-700 dark:border-gray-500 dark:bg-gray-700 dark:text-gray-200">
+                        {tag}
+                    </span>
+                )}
             </div>
 
 
-            {isOpen && !isDragging && <div className="p-4 space-y-4">{children}</div>}
+            {isOpen && !isDragging && (
+                <div className="p-4 space-y-4" onPointerDownCapture={onInteract} onKeyDownCapture={onInteract}>{children}</div>
+            )}
         </div >
     );
 }

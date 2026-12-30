@@ -5,18 +5,14 @@ export interface AutoTokenOptions {
     signal?: AbortSignal;
     onComplete?: () => void;
     onNoTokens?: () => void;
+    /** Runs after an import and not on request: only if autoImportTokens is on, without the tokens already there, and without throwing */
     silent?: boolean;
 }
 
-/**
- * Triggers import of missing tokens for cards that need them.
- * Checks autoImportTokens setting and returns early if disabled.
- */
 export async function handleAutoImportTokens(options: AutoTokenOptions = {}) {
     const { silent = false } = options;
 
-    // Check global setting - return early if disabled
-    if (!useSettingsStore.getState().autoImportTokens) {
+    if (silent && !useSettingsStore.getState().autoImportTokens) {
         return;
     }
 
@@ -29,15 +25,10 @@ export async function handleAutoImportTokens(options: AutoTokenOptions = {}) {
         });
     } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") {
-            // Ignore aborts
             return;
         }
         console.error("Failed to auto-import tokens:", err);
         if (!silent) {
-            // Re-throw or alert if not silent? 
-            // The original code in DecklistUploader alert()ed non-aborts.
-            // MpcImportSection just console.error'd.
-            // We'll let the caller decide or just throw non-aborts.
             throw err;
         }
     }

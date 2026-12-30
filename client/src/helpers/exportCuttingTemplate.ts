@@ -1,33 +1,34 @@
 /**
- * Generate an SVG cutting template for Silhouette Cameo based on current print settings.
- * The SVG can be imported into Silhouette Studio and saved as a .studio3 file.
+ * Cutting template for the Silhouette Cameo: an SVG to import into Silhouette Studio, and a two-page PDF
+ * to check front and back alignment.
  */
 
 import { debugLog } from './debug';
 import { PDFDocument, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
 import { CONSTANTS } from '@/constants/commonConstants';
-
-// MTG card corner radius
-const CARD_CORNER_RADIUS_MM = 2.5;
+import { uniformSlotTrims } from './pdf/pageLayout';
+import type { CardSize } from './cardSize';
+import { cardSizeOf, useSettingsStore } from '@/store/settings';
 
 export interface CuttingTemplateSettings {
     pageWidthMm: number;
     pageHeightMm: number;
+    cardWidthMm: number;
+    cardHeightMm: number;
+    cardCornerRadiusMm: number;
     columns: number;
     rows: number;
     bleedMm: number;
     spacingMm: number;
     positionOffsetXMm: number;
     positionOffsetYMm: number;
+    /** Turns the marks 90° for paper loaded upright; it does not say how the page lies */
     portrait: boolean;
     perCardOffsets?: Record<number, { x: number; y: number; rotation: number }>;
     includeCutGuides?: boolean;
     previewBackOnly?: boolean;
 }
 
-/**
- * Convert current app settings to cutting template settings
- */
 export function settingsToCuttingTemplate(
     pageWidth: number,
     pageHeight: number,
@@ -40,13 +41,12 @@ export function settingsToCuttingTemplate(
     cardSpacingMm: number,
     cardPositionX: number,
     cardPositionY: number,
-    portrait: boolean
+    portrait: boolean,
+    card: CardSize = cardSizeOf(useSettingsStore.getState())
 ): CuttingTemplateSettings {
-    // Convert page dimensions to mm
     const pageWidthMm = pageSizeUnit === 'in' ? pageWidth * CONSTANTS.MM_PER_IN : pageWidth;
     const pageHeightMm = pageSizeUnit === 'in' ? pageHeight * CONSTANTS.MM_PER_IN : pageHeight;
 
-    // Convert bleed to mm
     const bleedMm = bleedEdge
         ? (bleedEdgeUnit === 'in' ? bleedEdgeWidth * CONSTANTS.MM_PER_IN : bleedEdgeWidth)
         : 0;
@@ -54,6 +54,9 @@ export function settingsToCuttingTemplate(
     return {
         pageWidthMm,
         pageHeightMm,
+        cardWidthMm: card.widthMm,
+        cardHeightMm: card.heightMm,
+        cardCornerRadiusMm: card.cornerRadiusMm,
         columns,
         rows,
         bleedMm,
@@ -64,60 +67,29 @@ export function settingsToCuttingTemplate(
     };
 }
 
-/**
- * Calculate card cut positions based on settings
- */
-function calculateCardPositions(settings: CuttingTemplateSettings): Array<{ x: number; y: number }> {
-    const { pageWidthMm, pageHeightMm, columns, rows, bleedMm, spacingMm, positionOffsetXMm, positionOffsetYMm } = settings;
-
-    // Card slot size (content + bleed on each side)
-    const slotWidthMm = CONSTANTS.CARD_WIDTH_MM + 2 * bleedMm;
-    const slotHeightMm = CONSTANTS.CARD_HEIGHT_MM + 2 * bleedMm;
-
-    // Grid dimensions
-    const gridWidthMm = columns * slotWidthMm + (columns - 1) * spacingMm;
-    const gridHeightMm = rows * slotHeightMm + (rows - 1) * spacingMm;
-
-    // Grid start position (centered on page, plus any offset)
-    const startXMm = (pageWidthMm - gridWidthMm) / 2 + positionOffsetXMm;
-    const startYMm = (pageHeightMm - gridHeightMm) / 2 + positionOffsetYMm;
-
-    const positions: Array<{ x: number; y: number }> = [];
-
-    for (let row = 0; row < rows; row++) {
-        for (let col = 0; col < columns; col++) {
-            // Slot position
-            const slotX = startXMm + col * (slotWidthMm + spacingMm);
-            const slotY = startYMm + row * (slotHeightMm + spacingMm);
-
-            // Cut line position is at content edge (offset by bleed from slot edge)
-            const cutX = slotX + bleedMm;
-            const cutY = slotY + bleedMm;
-
-            positions.push({ x: cutX, y: cutY });
-        }
-    }
-
-    return positions;
+function cutCornerRadiusMm(settings: Pick<CuttingTemplateSettings, "cardWidthMm" | "cardHeightMm" | "cardCornerRadiusMm">): number {
+    return Math.max(0, Math.min(settings.cardCornerRadiusMm, settings.cardWidthMm / 2, settings.cardHeightMm / 2));
 }
 
-/**
- * Generate SVG content for cutting template
- *
- * Uses the same coordinate system as the PDF export (page corner as origin).
- * Portrait mode rotates the entire template 90° clockwise to match paper loaded in portrait orientation.
- */
-export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): string {
-    const { pageWidthMm, pageHeightMm, columns, portrait } = settings;
+/** Top-left corners of the cut cards, from the PDF export's page layout, so a template always matches the printed sheet. */
+function calculateCardPositions(settings: CuttingTemplateSettings): Array<{ x: number; y: number }> {
+    const { pageWidthMm, pageHeightMm, cardWidthMm, cardHeightMm, columns, rows, bleedMm, spacingMm, positionOffsetXMm, positionOffsetYMm } = settings;
+    return uniformSlotTrims(
+        { pageWidthMm, pageHeightMm, cardWidthMm, cardHeightMm, columns, rows, cardSpacingMm: spacingMm },
+        bleedMm,
+        { x: positionOffsetXMm, y: positionOffsetYMm },
+    ).map((t) => ({ x: t.x, y: t.y }));
+}
 
-    // Calculate card positions
+export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): string {
+    const { pageWidthMm, pageHeightMm, cardWidthMm, cardHeightMm, columns, portrait } = settings;
+    const cornerRadiusMm = cutCornerRadiusMm(settings);
+
     const positions = calculateCardPositions(settings);
 
-    // For portrait mode, swap SVG dimensions to rotate the layout
     const svgWidth = portrait ? pageHeightMm : pageWidthMm;
     const svgHeight = portrait ? pageWidthMm : pageHeightMm;
 
-    // Build SVG
     const lines: string[] = [];
 
     lines.push(`<?xml version="1.0" encoding="UTF-8"?>`);
@@ -128,13 +100,13 @@ export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): s
     lines.push(``);
     lines.push(`  <!--`);
     lines.push(`    Cutting template for Silhouette Cameo`);
-    lines.push(`    Generated by Proxies at Home`);
+    lines.push(`    Generated by Deckcut`);
     lines.push(`    `);
     lines.push(`    Page: ${svgWidth.toFixed(1)}mm x ${svgHeight.toFixed(1)}mm${portrait ? ' (portrait)' : ''}`);
-    lines.push(`    Cards: ${positions.length} standard MTG cards (${CONSTANTS.CARD_WIDTH_MM}mm x ${CONSTANTS.CARD_HEIGHT_MM}mm) in ${columns}x${settings.rows} grid`);
+    lines.push(`    Cards: ${positions.length} cards (${cardWidthMm}mm x ${cardHeightMm}mm) in ${columns}x${settings.rows} grid`);
     lines.push(`    Bleed: ${settings.bleedMm}mm`);
     lines.push(`    Spacing: ${settings.spacingMm}mm`);
-    lines.push(`    Corner radius: ${CARD_CORNER_RADIUS_MM}mm`);
+    lines.push(`    Corner radius: ${cornerRadiusMm}mm`);
     lines.push(`  -->`);
     lines.push(``);
     lines.push(`  <style>`);
@@ -146,7 +118,7 @@ export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): s
     lines.push(`  </style>`);
     lines.push(``);
 
-    // Invisible corner anchors to establish page bounds without creating cut lines
+    // Invisible marks in the page's corners give the imported drawing the page's size without adding cuts
     lines.push(`  <!-- Page boundary anchors (no stroke, establishes bounding box) -->`);
     lines.push(`  <circle cx="0" cy="0" r="0.01" fill="none" stroke="none"/>`);
     lines.push(`  <circle cx="${svgWidth}" cy="0" r="0.01" fill="none" stroke="none"/>`);
@@ -154,7 +126,6 @@ export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): s
     lines.push(`  <circle cx="${svgWidth}" cy="${svgHeight}" r="0.01" fill="none" stroke="none"/>`);
     lines.push(``);
 
-    // Add rectangles for each card
     lines.push(`  <!-- Card cut lines -->`);
     positions.forEach((pos, idx) => {
         const row = Math.floor(idx / columns);
@@ -164,19 +135,18 @@ export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): s
 
         let x: number, y: number, w: number, h: number;
         if (portrait) {
-            // 90° clockwise rotation: (x, y) -> (y, pageWidth - x - cardWidth)
             x = pos.y;
-            y = pageWidthMm - pos.x - CONSTANTS.CARD_WIDTH_MM;
-            w = CONSTANTS.CARD_HEIGHT_MM;
-            h = CONSTANTS.CARD_WIDTH_MM;
+            y = pageWidthMm - pos.x - cardWidthMm;
+            w = cardHeightMm;
+            h = cardWidthMm;
         } else {
             x = pos.x;
             y = pos.y;
-            w = CONSTANTS.CARD_WIDTH_MM;
-            h = CONSTANTS.CARD_HEIGHT_MM;
+            w = cardWidthMm;
+            h = cardHeightMm;
         }
 
-        lines.push(`  <rect class="cut-line" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w}" height="${h}" rx="${CARD_CORNER_RADIUS_MM}" ry="${CARD_CORNER_RADIUS_MM}"/>`);
+        lines.push(`  <rect class="cut-line" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w}" height="${h}" rx="${cornerRadiusMm}" ry="${cornerRadiusMm}"/>`);
     });
 
     lines.push(``);
@@ -185,9 +155,6 @@ export function generateCuttingTemplateSVG(settings: CuttingTemplateSettings): s
     return lines.join('\n');
 }
 
-/**
- * Download the cutting template as an SVG file
- */
 export function downloadCuttingTemplate(settings: CuttingTemplateSettings): void {
     const svg = generateCuttingTemplateSVG(settings);
     const blob = new Blob([svg], { type: 'image/svg+xml' });
@@ -196,7 +163,7 @@ export function downloadCuttingTemplate(settings: CuttingTemplateSettings): void
     const { pageWidthMm, pageHeightMm, columns, rows, bleedMm, portrait } = settings;
     debugLog('[SVG Export] Settings:', { pageWidthMm, pageHeightMm, portrait, columns, rows });
     const pageName = getPageSizeName(pageWidthMm, pageHeightMm);
-    const orientation = portrait ? 'portrait' : 'landscape';
+    const orientation = portrait || pageWidthMm <= pageHeightMm ? 'portrait' : 'landscape';
     const filename = `cutting_template_${pageName}_${columns}x${rows}_${bleedMm}mm_bleed_${orientation}.svg`;
     debugLog('[SVG Export] Filename:', filename);
 
@@ -210,11 +177,7 @@ export function downloadCuttingTemplate(settings: CuttingTemplateSettings): void
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/**
- * Get a human-readable page size name
- */
 function getPageSizeName(widthMm: number, heightMm: number): string {
-    // Check common sizes (with small tolerance for floating point)
     const tolerance = 1;
 
     const sizes: Array<{ name: string; w: number; h: number }> = [
@@ -239,9 +202,6 @@ function getPageSizeName(widthMm: number, heightMm: number): string {
     return `${Math.round(widthMm)}x${Math.round(heightMm)}mm`;
 }
 
-/**
- * Draw a rounded rectangle by drawing edges and corner arcs separately
- */
 function drawRoundedRect(
     page: ReturnType<PDFDocument['addPage']>,
     x: number,
@@ -255,8 +215,6 @@ function drawRoundedRect(
     const r = Math.min(radius, width / 2, height / 2);
     const rgbColor = rgb(...color);
 
-    // Draw four straight edges
-    // Top edge (horizontal line from left corner to right corner)
     page.drawLine({
         start: { x: x + r, y: y },
         end: { x: x + width - r, y: y },
@@ -264,7 +222,6 @@ function drawRoundedRect(
         color: rgbColor,
     });
 
-    // Right edge
     page.drawLine({
         start: { x: x + width, y: y + r },
         end: { x: x + width, y: y + height - r },
@@ -272,7 +229,6 @@ function drawRoundedRect(
         color: rgbColor,
     });
 
-    // Bottom edge
     page.drawLine({
         start: { x: x + width - r, y: y + height },
         end: { x: x + r, y: y + height },
@@ -280,7 +236,6 @@ function drawRoundedRect(
         color: rgbColor,
     });
 
-    // Left edge
     page.drawLine({
         start: { x: x, y: y + height - r },
         end: { x: x, y: y + r },
@@ -288,10 +243,8 @@ function drawRoundedRect(
         color: rgbColor,
     });
 
-    // Draw rounded corners using quarter circles
-    const segments = 12; // Number of line segments per corner for smooth curves
+    const segments = 12; // per corner
 
-    // Helper function to draw a quarter circle arc
     const drawArc = (centerX: number, centerY: number, startAngle: number) => {
         for (let i = 0; i < segments; i++) {
             const angle1 = startAngle + (i / segments) * (Math.PI / 2);
@@ -311,23 +264,16 @@ function drawRoundedRect(
         }
     };
 
-    // Top-left corner (starts at 180° = PI, goes to 270° = 3PI/2)
     drawArc(x + r, y + r, Math.PI);
-
-    // Top-right corner (starts at 270° = 3PI/2, goes to 360° = 0)
     drawArc(x + width - r, y + r, 3 * Math.PI / 2);
-
-    // Bottom-right corner (starts at 0°, goes to 90° = PI/2)
     drawArc(x + width - r, y + height - r, 0);
-
-    // Bottom-left corner (starts at 90° = PI/2, goes to 180° = PI)
     drawArc(x + r, y + height - r, Math.PI / 2);
 }
 
 function drawPageCutGuides(
     page: ReturnType<PDFDocument['addPage']>,
     positions: Array<{ x: number; y: number }>,
-    // columns parameter removed
+    card: CardSize,
     pageWidthMm: number,
     pageHeightMm: number,
     guideColor: [number, number, number] = [0, 0, 0],
@@ -341,9 +287,9 @@ function drawPageCutGuides(
 
     positions.forEach((pos) => {
         xCuts.add(pos.x);
-        xCuts.add(pos.x + CONSTANTS.CARD_WIDTH_MM);
+        xCuts.add(pos.x + card.widthMm);
         yCuts.add(pos.y);
-        yCuts.add(pos.y + CONSTANTS.CARD_HEIGHT_MM);
+        yCuts.add(pos.y + card.heightMm);
     });
 
     const rgbColor = rgb(...guideColor);
@@ -369,12 +315,10 @@ function drawPageCutGuides(
     }
 }
 
-/**
- * Draw card placeholders on a page
- */
 function drawCardPlaceholders(
     page: ReturnType<PDFDocument['addPage']>,
     positions: Array<{ x: number; y: number }>,
+    card: CardSize,
     columns: number,
     pageWidthMm: number,
     pageHeightMm: number,
@@ -392,20 +336,18 @@ function drawCardPlaceholders(
         const row = Math.floor(index / columns);
         const col = index % columns;
 
-        // Use positions and dimensions directly (no rotation for test PDF)
         let x = pos.x;
         let y = pos.y;
-        const w = CONSTANTS.CARD_WIDTH_MM;
-        const h = CONSTANTS.CARD_HEIGHT_MM;
+        const w = card.widthMm;
+        const h = card.heightMm;
 
-        // Apply per-card offsets if provided
         const cardOffset = perCardOffsets?.[index];
         if (cardOffset) {
             x += cardOffset.x;
-            y += cardOffset.y; // Positive = down, negative = up
+            y += cardOffset.y; // positive: down
         }
 
-        // Convert to PDF coordinates (PDF origin is bottom-left)
+        // A PDF page's origin is its bottom-left corner
         let pdfX = x * MM_TO_PT;
         let pdfY = (pdfHeight - y - h) * MM_TO_PT;
         const pdfW = w * MM_TO_PT;
@@ -413,14 +355,12 @@ function drawCardPlaceholders(
 
         const rotation = cardOffset?.rotation || 0;
 
-        // Draw rounded rectangle matching SVG style
-        const radius = CARD_CORNER_RADIUS_MM * MM_TO_PT;
+        const radius = card.cornerRadiusMm * MM_TO_PT;
 
         if (rotation !== 0) {
-            // For rotated cards, draw rectangle with properly rounded corners
             const centerX = pdfX + pdfW / 2;
             const centerY = pdfY + pdfH / 2;
-            // Negate angle for clockwise rotation (PDF Y-axis points up)
+            // Offsets rotate clockwise; in a PDF the y axis points up, so the sign flips
             const angleRad = (-rotation * Math.PI) / 180;
             const cosA = Math.cos(angleRad);
             const sinA = Math.sin(angleRad);
@@ -428,15 +368,12 @@ function drawCardPlaceholders(
             const halfW = pdfW / 2;
             const halfH = pdfH / 2;
 
-            // Helper to rotate a point around center
             const rotatePoint = (dx: number, dy: number): [number, number] => {
                 const rotX = dx * cosA - dy * sinA;
                 const rotY = dx * sinA + dy * cosA;
                 return [centerX + rotX, centerY + rotY];
             };
 
-            // Draw four straight edges
-            // Top edge
             const topLeft = rotatePoint(-halfW + radius, -halfH);
             const topRight = rotatePoint(halfW - radius, -halfH);
             page.drawLine({
@@ -446,7 +383,6 @@ function drawCardPlaceholders(
                 color: rgb(1, 0, 0),
             });
 
-            // Right edge
             const rightTop = rotatePoint(halfW, -halfH + radius);
             const rightBottom = rotatePoint(halfW, halfH - radius);
             page.drawLine({
@@ -456,7 +392,6 @@ function drawCardPlaceholders(
                 color: rgb(1, 0, 0),
             });
 
-            // Bottom edge
             const bottomRight = rotatePoint(halfW - radius, halfH);
             const bottomLeft = rotatePoint(-halfW + radius, halfH);
             page.drawLine({
@@ -466,7 +401,6 @@ function drawCardPlaceholders(
                 color: rgb(1, 0, 0),
             });
 
-            // Left edge
             const leftBottom = rotatePoint(-halfW, halfH - radius);
             const leftTop = rotatePoint(-halfW, -halfH + radius);
             page.drawLine({
@@ -476,7 +410,6 @@ function drawCardPlaceholders(
                 color: rgb(1, 0, 0),
             });
 
-            // Draw rounded corners using multiple line segments for smooth arcs
             const arcSegments = 8;
             const drawCornerArc = (centerOffsetX: number, centerOffsetY: number, startAngle: number) => {
                 const arcCenter = rotatePoint(centerOffsetX, centerOffsetY);
@@ -485,11 +418,9 @@ function drawCardPlaceholders(
                     const a1 = startAngle + (i / arcSegments) * (Math.PI / 2);
                     const a2 = startAngle + ((i + 1) / arcSegments) * (Math.PI / 2);
 
-                    // Arc points in local space
                     const p1Local = [radius * Math.cos(a1), radius * Math.sin(a1)];
                     const p2Local = [radius * Math.cos(a2), radius * Math.sin(a2)];
 
-                    // Rotate arc points by card rotation
                     const p1x = p1Local[0] * cosA - p1Local[1] * sinA;
                     const p1y = p1Local[0] * sinA + p1Local[1] * cosA;
                     const p2x = p2Local[0] * cosA - p2Local[1] * sinA;
@@ -504,27 +435,21 @@ function drawCardPlaceholders(
                 }
             };
 
-            // Draw four corner arcs
-            drawCornerArc(-halfW + radius, -halfH + radius, Math.PI);        // Top-left
-            drawCornerArc(halfW - radius, -halfH + radius, 3 * Math.PI / 2); // Top-right
-            drawCornerArc(halfW - radius, halfH - radius, 0);                // Bottom-right
-            drawCornerArc(-halfW + radius, halfH - radius, Math.PI / 2);     // Bottom-left
+            drawCornerArc(-halfW + radius, -halfH + radius, Math.PI);
+            drawCornerArc(halfW - radius, -halfH + radius, 3 * Math.PI / 2);
+            drawCornerArc(halfW - radius, halfH - radius, 0);
+            drawCornerArc(-halfW + radius, halfH - radius, Math.PI / 2);
 
-            // Update pdfX, pdfY to center for label positioning
             pdfX = centerX - pdfW / 2;
             pdfY = centerY - pdfH / 2;
         } else {
-            // No rotation - draw normal rounded rectangle
             drawRoundedRect(page, pdfX, pdfY, pdfW, pdfH, radius, [1, 0, 0], 0.5);
         }
 
-        // Draw labels only if requested (for back page only)
         if (showLabels) {
-            // Draw card number and position labels
             const cardNumber = (index + 1).toString();
             const positionLabel = `R${row + 1} C${col + 1}`;
 
-            // Card number (large, bold, centered)
             const numberFontSize = 24;
             const numberWidth = helveticaBoldFont.widthOfTextAtSize(cardNumber, numberFontSize);
             const numberX = pdfX + (pdfW - numberWidth) / 2;
@@ -538,7 +463,6 @@ function drawCardPlaceholders(
                 color: rgb(0.4, 0.4, 0.4),
             });
 
-            // Position label (smaller, below number)
             const labelFontSize = 10;
             const labelWidth = helveticaFont.widthOfTextAtSize(positionLabel, labelFontSize);
             const labelX = pdfX + (pdfW - labelWidth) / 2;
@@ -552,7 +476,6 @@ function drawCardPlaceholders(
                 color: rgb(0.5, 0.5, 0.5),
             });
 
-            // Show offset values if card has any offsets
             if (cardOffset) {
                 const offsetX = cardOffset.x || 0;
                 const offsetY = cardOffset.y || 0;
@@ -561,7 +484,6 @@ function drawCardPlaceholders(
                 const offsetInfoSize = 7;
                 let offsetY_text = pdfY + pdfH - 15;
 
-                // X offset
                 if (offsetX !== 0) {
                     const xText = `X: ${offsetX >= 0 ? '+' : ''}${offsetX.toFixed(3)}mm`;
                     const xTextWidth = helveticaFont.widthOfTextAtSize(xText, offsetInfoSize);
@@ -577,7 +499,6 @@ function drawCardPlaceholders(
                     offsetY_text -= 9;
                 }
 
-                // Y offset
                 if (offsetY !== 0) {
                     const yText = `Y: ${offsetY >= 0 ? '+' : ''}${offsetY.toFixed(3)}mm`;
                     const yTextWidth = helveticaFont.widthOfTextAtSize(yText, offsetInfoSize);
@@ -593,7 +514,6 @@ function drawCardPlaceholders(
                     offsetY_text -= 9;
                 }
 
-                // Rotation
                 if (rotation !== 0) {
                     const rotText = `R: ${rotation >= 0 ? '+' : ''}${rotation.toFixed(1)}°`;
                     const rotTextWidth = helveticaFont.widthOfTextAtSize(rotText, offsetInfoSize);
@@ -611,7 +531,6 @@ function drawCardPlaceholders(
         }
     });
 
-    // Draw page label in bottom right corner
     const pageLabelFontSize = 14;
     const pageLabelWidth = helveticaFont.widthOfTextAtSize(pageLabel, pageLabelFontSize);
 
@@ -624,88 +543,75 @@ function drawCardPlaceholders(
     });
 }
 
-/**
- * Export the cutting template as a two-page duplex PDF for alignment checking
- */
-/**
- * Generate the cutting template PDF as a Blob
- */
+/** The front page is the baseline; the back page has labels and the per-card offsets applied. */
 export async function generateCuttingTemplatePDFBlob(settings: CuttingTemplateSettings): Promise<Blob> {
     const { pageWidthMm, pageHeightMm, columns, perCardOffsets, includeCutGuides = true, previewBackOnly = false } = settings;
 
-    // Calculate card positions
     const positions = calculateCardPositions(settings);
+    const card: CardSize = { widthMm: settings.cardWidthMm, heightMm: settings.cardHeightMm, cornerRadiusMm: cutCornerRadiusMm(settings) };
 
-    // Use page dimensions directly (no rotation for test PDF)
+    // `portrait` does not apply here: it is for the cutter, not for the printed sheet
     const pdfWidth = pageWidthMm;
     const pdfHeight = pageHeightMm;
 
-    // Create PDF document
     const pdfDoc = await PDFDocument.create();
 
-    // Embed fonts
     const helveticaFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const helveticaBoldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-    // Convert mm to points
     const MM_TO_PT = 2.83465;
 
-    // Create FRONT page (baseline - no labels, no offsets)
-    // Skipped if previewBackOnly is true
     if (!previewBackOnly) {
         const frontPage = pdfDoc.addPage([pdfWidth * MM_TO_PT, pdfHeight * MM_TO_PT]);
         if (includeCutGuides) {
-            drawPageCutGuides(frontPage, positions, pageWidthMm, pageHeightMm);
+            drawPageCutGuides(frontPage, positions, card, pageWidthMm, pageHeightMm);
         }
         drawCardPlaceholders(
             frontPage,
             positions,
+            card,
             columns,
             pageWidthMm,
             pageHeightMm,
             helveticaFont,
             helveticaBoldFont,
             'front',
-            undefined, // No offsets on front - it's the baseline
-            false // Don't show labels on front
+            undefined,
+            false
         );
     }
 
-    // Create BACK page (with labels and offsets applied)
     const backPage = pdfDoc.addPage([pdfWidth * MM_TO_PT, pdfHeight * MM_TO_PT]);
     if (includeCutGuides) {
-        drawPageCutGuides(backPage, positions, pageWidthMm, pageHeightMm);
+        drawPageCutGuides(backPage, positions, card, pageWidthMm, pageHeightMm);
     }
     drawCardPlaceholders(
         backPage,
         positions,
+        card,
         columns,
         pageWidthMm,
         pageHeightMm,
         helveticaFont,
         helveticaBoldFont,
         'back',
-        perCardOffsets, // Apply back offsets
-        true // Show labels on back
+        perCardOffsets,
+        true
     );
 
-    // Save PDF
     const pdfBytes = await pdfDoc.save();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return new Blob([pdfBytes as any], { type: 'application/pdf' });
 }
 
-/**
- * Export the cutting template as a two-page duplex PDF for alignment checking
- */
 export async function downloadCuttingTemplatePDF(settings: CuttingTemplateSettings): Promise<void> {
     const blob = await generateCuttingTemplatePDFBlob(settings);
     const url = URL.createObjectURL(blob);
 
-    const { pageWidthMm, pageHeightMm, columns, rows, bleedMm, portrait, perCardOffsets } = settings;
+    const { pageWidthMm, pageHeightMm, columns, rows, bleedMm, perCardOffsets } = settings;
 
     const pageName = getPageSizeName(pageWidthMm, pageHeightMm);
-    const orientation = portrait ? 'portrait' : 'landscape';
+    const orientation = pageWidthMm <= pageHeightMm ? 'portrait' : 'landscape';
     const hasOffsets = perCardOffsets && Object.keys(perCardOffsets).length > 0;
     const offsetSuffix = hasOffsets ? '_with_offsets' : '';
     const filename = `cutting_template_${pageName}_${columns}x${rows}_${bleedMm}mm_bleed_${orientation}_duplex${offsetSuffix}.pdf`;

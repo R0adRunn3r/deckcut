@@ -2,17 +2,20 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { db, METADATA_CACHE_VERSION, type CachedMetadata } from "../db";
 import { ImageSource } from '@/types';
 import type { CardOption } from "@/types";
-import { API_BASE } from "../constants";
 import { getCurrentSession } from "../helpers/importSession";
 import { generateUUID } from "../helpers/uuid";
 import { useToastStore } from "../store/toast";
 import { getEnrichmentAbortController } from "../helpers/cancellationService";
 import { searchMpcAutofill, getMpcAutofillImageUrl } from "../helpers/mpcAutofillApi";
-import { addRemoteImage } from "../helpers/dbUtils";
+import { addRemoteImage, removeImageRef } from "../helpers/dbUtils";
+import { bleedFieldsFor } from "../helpers/imageSpecs";
 import { pickBestMpcCard } from "../helpers/mpcImportIntegration";
 import { useSettingsStore, useProjectStore, useUserPreferencesStore } from "../store";
+import { gameOfCard, projectGameOf } from "@/games/legacy";
+import { gameModule, sourceOf } from "@/games/registry";
+import { pictureSourceOf } from "@/games/pictureSource";
+import type { CardData, GameId, PictureSource } from "@/games/types";
 
-// Retry configuration with exponential backoff
 const ENRICHMENT_RETRY_CONFIG = {
     maxRetries: 3,
     baseDelayMs: 1000,
@@ -41,56 +44,108 @@ export interface EnrichmentProgress {
     total: number;
 }
 
-interface EnrichedCardData {
-    name: string;
-    set?: string;
-    number?: string;
-    colors?: string[];
-    mana_cost?: string;
-    cmc?: number;
-    type_line?: string;
-    rarity?: string;
-    lang?: string;
-    // DFC Support
-    layout?: string;
-    card_faces?: Array<{
-        name: string;
-        type_line?: string;
-        mana_cost?: string;
-        colors?: string[];
-        image_uris?: {
-            large?: string;
-            normal?: string;
-            png?: string;
-        };
-    }>;
-    // Token Support
-    token_parts?: Array<{
-        id?: string;
-        name: string;
-        type_line?: string;
-        uri?: string;
-    }>;
+interface Asked {
+    card: CardOption;
+    game: GameId;
 }
 
-/**
- * Type guard to validate enriched card data from API response.
- * Ensures the response has the required fields before using it.
- */
-function isEnrichedCardData(data: unknown): data is EnrichedCardData {
-    return (
-        typeof data === 'object' &&
-        data !== null &&
-        'name' in data &&
-        typeof (data as { name: unknown }).name === 'string'
-    );
+interface FoundPicture {
+    imageId: string;
+    source: PictureSource;
+}
+
+/** Front first */
+type Faces = NonNullable<CardData["faces"]>;
+
+const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Whether a back can still be filled with the card's second face: it is missing or follows the default card back. */
+function backIsOpen(back: CardOption | undefined): boolean {
+    return !back || !back.imageId || !!back.usesDefaultCardback;
+}
+
+/** A picture for a face, from the picture source in use for the card's game. */
+async function pictureForFace(face: Faces[number], game: GameId): Promise<FoundPicture | undefined> {
+    const source = sourceOf(pictureSourceOf(game))?.source;
+    if (!source) return undefined;
+    try {
+        let address = face.picture;
+        if (source.group === "community") {
+            const { favoriteMpcSources, favoriteMpcTags } = useUserPreferencesStore.getState().preferences ?? {};
+            const best = pickBestMpcCard(await searchMpcAutofill(face.name) ?? [], new Set(favoriteMpcSources ?? []), new Set(favoriteMpcTags ?? []));
+            address = best ? getMpcAutofillImageUrl(best.identifier) : undefined;
+        }
+        const imageId = address ? await addRemoteImage([address], 1, source.id as ImageSource) : undefined;
+        return imageId ? { imageId, source } : undefined;
+    } catch (e) {
+        console.warn(`[Enrichment] Failed to find a picture for ${face.name}`, e);
+        return undefined;
+    }
+}
+
+/** What a game's catalogue knows about its cards, by card uuid: from the database cache, else asked in one request and cached. */
+async function cardDataFor(game: GameId, cards: CardOption[], signal: AbortSignal): Promise<Map<string, CardData>> {
+    const known = new Map<string, CardData>();
+    const toAsk: CardOption[] = [];
+    for (const card of cards) {
+        const kept = await db.cardMetadataCache
+            .where('name').equals(card.name)
+            .and((entry) => entry.game === game && entry.cacheVersion === METADATA_CACHE_VERSION
+                && (!card.set || entry.set === card.set) && (!card.number || entry.number === card.number))
+            .first()
+            .catch(() => undefined);
+        if (kept) {
+            db.cardMetadataCache.update(kept.id, { cachedAt: Date.now() }).catch(() => undefined);
+            known.set(card.uuid, kept.data as unknown as CardData);
+        } else {
+            toAsk.push(card);
+        }
+    }
+    if (toAsk.length === 0) return known;
+
+    const answers = await gameModule(game).catalogue!.enrich!(toAsk.map(({ name, set, number }) => ({ name, set, number })), signal);
+    const entries: CachedMetadata[] = [];
+    toAsk.forEach((card, index) => {
+        const data = answers[index];
+        if (!data) return;
+        known.set(card.uuid, data);
+        entries.push({
+            id: generateUUID(),
+            name: data.name,
+            set: data.set || '',
+            number: data.number || '',
+            data: data as unknown as CachedMetadata["data"],
+            cachedAt: Date.now(),
+            size: new Blob([JSON.stringify(data)]).size,
+            cacheVersion: METADATA_CACHE_VERSION,
+            game,
+        });
+    });
+    if (entries.length > 0) {
+        await db.cardMetadataCache.bulkPut(entries).catch((e) => console.warn("[Metadata] Failed to cache results:", e));
+    }
+    return known;
+}
+
+/** The catalogue has no such card: schedules a retry, up to maxRetries. */
+async function noteFailedTry(card: CardOption, processed: Set<string>): Promise<void> {
+    const retryCount = (card.enrichmentRetryCount ?? 0) + 1;
+    if (retryCount >= ENRICHMENT_RETRY_CONFIG.maxRetries) {
+        console.warn(`[Metadata] Max retries exceeded for: ${card.name} (UUID: ${card.uuid})`);
+        await db.cards.update(card.uuid, { needsEnrichment: false, enrichmentRetryCount: retryCount });
+        processed.add(card.uuid);
+    } else {
+        await db.cards.update(card.uuid, {
+            enrichmentRetryCount: retryCount,
+            enrichmentNextRetryAt: Date.now() + getRetryDelay(retryCount - 1),
+        });
+    }
 }
 
 export function useCardEnrichment() {
     const [enrichmentProgress, setEnrichmentProgress] = useState<EnrichmentProgress | null>(null);
     const isEnrichingRef = useRef(false);
-    // Track cards that have been fully processed (success or max retries exceeded)
-    // to avoid re-checking them on every enrichment cycle
+    // Cards enriched or given up on in this session
     const processedCardsRef = useRef<Set<string>>(new Set());
 
     const enrichCards = useCallback(async () => {
@@ -98,7 +153,6 @@ export function useCardEnrichment() {
         isEnrichingRef.current = true;
 
         try {
-            // Get all cards that need enrichment and are ready for retry
             const now = Date.now();
             const projectId = useProjectStore.getState().currentProjectId;
             if (!projectId) {
@@ -106,25 +160,22 @@ export function useCardEnrichment() {
                 return;
             }
             const allCards = await db.cards.where('projectId').equals(projectId).toArray();
+            const projectGame = projectGameOf(useSettingsStore.getState());
 
-            // Note: Dexie may store booleans as true/false or 1/0 depending on version
-            // Use filter on all cards for reliability
-            const unenrichedCards = allCards.filter((card) => {
-                if (!card.needsEnrichment) return false;
-                // Skip back cards (cardbacks) - they never need metadata enrichment
-                if (card.linkedFrontId) return false;
-                // Skip cards using cardback images - they're not real Magic cards
-                if (card.source === ImageSource.Cardback) return false;
-                // Skip cards already processed in this session
-                if (processedCardsRef.current.has(card.uuid)) return false;
-                if (card.enrichmentNextRetryAt && card.enrichmentNextRetryAt > now) return false;
-                // Skip if max retries exceeded
+            // Filtered in code: Dexie may store booleans as true/false or 1/0
+            const unenrichedCards = allCards.flatMap((card): Asked[] => {
+                if (!card.needsEnrichment) return [];
+                if (card.linkedFrontId) return [];
+                if (card.source === ImageSource.Cardback) return [];
+                const game = gameOfCard(card, projectGame);
+                if (!gameModule(game).catalogue?.enrich) return [];
+                if (processedCardsRef.current.has(card.uuid)) return [];
+                if (card.enrichmentNextRetryAt && card.enrichmentNextRetryAt > now) return [];
                 if ((card.enrichmentRetryCount ?? 0) >= ENRICHMENT_RETRY_CONFIG.maxRetries) {
-                    // Mark as processed so we don't check again
                     processedCardsRef.current.add(card.uuid);
-                    return false;
+                    return [];
                 }
-                return true;
+                return [{ card, game }];
             });
 
             if (unenrichedCards.length === 0) {
@@ -134,397 +185,161 @@ export function useCardEnrichment() {
 
             setEnrichmentProgress({ current: 0, total: unenrichedCards.length });
 
-            // Show metadata toast
             useToastStore.getState().showMetadataToast();
 
-            // Get shared abort controller (can be cancelled by clearAllProcessing)
+            // Shared, so clearAllProcessing can cancel it
             const abortController = getEnrichmentAbortController();
 
-            // Batch enrich via server endpoint
-            const batches = chunkArray(unenrichedCards, 50);
+            const byGame = new Map<GameId, CardOption[]>();
+            for (const { card, game } of unenrichedCards) byGame.set(game, [...(byGame.get(game) ?? []), card]);
+            const batches = [...byGame].flatMap(([game, cards]) => chunkArray(cards, 50).map((batch) => ({ game, batch })));
 
-
-            for (const batch of batches) {
+            for (const { game, batch } of batches) {
                 if (abortController.signal.aborted) break;
 
+                /**
+                 * The stored card, or undefined when it was deleted, renamed or given another picture while the
+                 * answer was on its way. The user's change wins, and what is still missing is asked for again.
+                 */
+                const stillAskedAbout = async (card: CardOption): Promise<CardOption | undefined> => {
+                    const stored = await db.cards.get(card.uuid);
+                    return stored?.needsEnrichment && stored.name === card.name && stored.imageId === card.imageId ? stored : undefined;
+                };
+
                 try {
-                    // Check cache for each card in batch first
-                    const cardsToFetch: typeof batch = [];
-                    const cachedDataMap = new Map<string, EnrichedCardData>();
+                    const dataOf = await cardDataFor(game, batch, abortController.signal);
 
+                    // Pictures are looked for before the transaction. Uploads keep their own.
+                    const backs = new Map((await db.cards.bulkGet(batch.flatMap((card) => card.linkedBackId ?? []))).flatMap((back) => (back ? [[back.uuid, back] as const] : [])));
+                    const backPictures = new Map<string, FoundPicture>();
+                    const frontPictures = new Map<string, FoundPicture>();
+                    /** The current picture of cards whose front gets another one */
+                    const ownPictures = new Map<string, FoundPicture>();
                     await Promise.all(batch.map(async (card) => {
-                        try {
-                            // Lookup by name, then filter by set/number.
-                            const targetSet = card.set || '';
-                            const targetNum = card.number || '';
-
-                            const cached = await db.cardMetadataCache
-                                .where('name').equals(card.name)
-                                .and(item => {
-                                    if (targetSet && item.set !== targetSet) return false;
-                                    if (targetNum && item.number !== targetNum) return false;
-                                    return true;
-                                })
-                                .first();
-
-                            if (cached) {
-                                // Validate cache version - if stale, fetch fresh data
-                                if ((cached.cacheVersion ?? 0) < METADATA_CACHE_VERSION) {
-                                    // Stale cache entry - fetch fresh
-                                    cardsToFetch.push(card);
-                                } else {
-                                    // Touch cachedAt
-                                    const cachedData = cached.data as unknown as EnrichedCardData;
-                                    db.cardMetadataCache.update(cached.id, { cachedAt: Date.now() });
-                                    cachedDataMap.set(card.uuid, cachedData);
-                                }
-                            } else {
-                                cardsToFetch.push(card);
-                            }
-                        } catch {
-                            cardsToFetch.push(card);
+                        const faces = dataOf.get(card.uuid)?.faces;
+                        if (!faces || card.isUserUpload) return;
+                        const [front, back] = faces;
+                        // A card named as its second face was imported by it, so its current picture belongs on the back
+                        const frontPicture = sameText(card.name, back.name) ? await pictureForFace(front, game) : undefined;
+                        if (frontPicture) frontPictures.set(card.uuid, frontPicture);
+                        const own = sourceOf(card.source)?.source;
+                        if (frontPicture && card.imageId && own) ownPictures.set(card.uuid, { imageId: card.imageId, source: own });
+                        if (backIsOpen(backs.get(card.linkedBackId ?? ""))) {
+                            const picture = ownPictures.get(card.uuid) ?? await pictureForFace(back, game);
+                            if (picture) backPictures.set(card.uuid, picture);
                         }
                     }));
 
-                    // Fetch only missing cards.
-                    let validResponses: (EnrichedCardData | null)[] = [];
-
-                    if (cardsToFetch.length > 0) {
-                        const response = await fetch(`${API_BASE}/api/cards/images/enrich`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                                cards: cardsToFetch.map((c) => ({
-                                    name: c.name,
-                                    set: c.set,
-                                    number: c.number,
-                                })),
-                            }),
-                            signal: abortController.signal,
-                        });
-
-                        if (!response.ok) {
-                            throw new Error(`HTTP ${response.status}`);
-                        }
-
-                        const rawResponses = await response.json();
-                        // Validate responses but keep index alignment (map invalid to null instead of filtering)
-                        validResponses = Array.isArray(rawResponses)
-                            ? rawResponses.map(r => isEnrichedCardData(r) ? r : null)
-                            : [];
-
-                        // Cache the new results
-                        try {
-                            const entriesToCache: { id: string, name: string, set: string, number: string, data: unknown, cachedAt: number, size: number, cacheVersion: number }[] = [];
-
-                            validResponses.forEach((data) => {
-                                if (data) {
-                                    const jsonStr = JSON.stringify(data);
-                                    const size = new Blob([jsonStr]).size;
-
-                                    entriesToCache.push({
-                                        id: generateUUID(),
-                                        name: data.name,
-                                        set: data.set || '',
-                                        number: data.number || '',
-                                        data: data as unknown,
-                                        cachedAt: Date.now(),
-                                        size: size,
-                                        cacheVersion: METADATA_CACHE_VERSION
-                                    });
-                                }
-                            });
-
-                            if (entriesToCache.length > 0) {
-                                await db.cardMetadataCache.bulkPut(entriesToCache as CachedMetadata[]);
-                            }
-                        } catch (e) {
-                            console.warn("[Metadata] Failed to cache results:", e);
-                        }
-                    }
-
-                    // Pre-fetch existing back cards to check if they need art enrichment
-                    const existingBackIds = batch.map(c => c.linkedBackId).filter((id): id is string => !!id);
-                    const existingBackCards = existingBackIds.length > 0 ? await db.cards.bulkGet(existingBackIds) : [];
-                    const backCardMap = new Map(existingBackCards.filter(Boolean).map(c => [c!.uuid, c!]));
-
-                    // Search for MPC matches for DFC back faces OUTSIDE the transaction
-                    // Map of FrontUUID -> BackImageId
-
-                    // Map of FrontUUID -> BackImageId
-                    const backArtMap = new Map<string, string>();
-                    // Map of FrontUUID -> FrontImageId (for fixing back-face imports)
-                    const frontArtMap = new Map<string, string>();
-
-                    // RE-Map validResponses to specific cards to avoid index confusion
-                    const responseMap = new Map<string, EnrichedCardData>();
-                    let responseIndex = 0;
-                    batch.forEach(card => {
-                        if (cachedDataMap.has(card.uuid)) {
-                            responseMap.set(card.uuid, cachedDataMap.get(card.uuid)!);
-                        } else {
-                            // If it was fetched
-                            const res = validResponses[responseIndex];
-                            if (res) responseMap.set(card.uuid, res);
-                            responseIndex++; // Only increment if we tried to fetch this card
-                        }
-                    });
-
-                    // Perform DFC art lookups (respecting preferred source)
-                    // Capture settings snapshot BEFORE entering parallel processing
-                    // to ensure consistent behavior if settings change during operation
-                    const settingsSnapshot = {
-                        preferredArtSource: useSettingsStore.getState().preferredArtSource,
-                        favoriteMpcSources: useUserPreferencesStore.getState().preferences?.favoriteMpcSources ?? [],
-                        favoriteMpcTags: useUserPreferencesStore.getState().preferences?.favoriteMpcTags ?? [],
-                    };
-
-                    await Promise.all(batch.map(async (card) => {
-                        const data = responseMap.get(card.uuid);
-                        if (!data) return;
-
-                        // Skip DFC art processing for user uploads - preserve their custom art
-                        if (card.isUserUpload) return;
-
-                        if (data.card_faces && data.card_faces.length >= 2 && data.layout && ['transform', 'modal_dfc', 'mdfc', 'double_faced_token', 'flip', 'adventure'].includes(data.layout)) {
-                            const front = data.card_faces[0];
-                            const back = data.card_faces[1];
-                            const existingBack = card.linkedBackId ? backCardMap.get(card.linkedBackId) : null;
-
-                            // Check if we need to find art
-                            // 1. New back card (no existing)
-                            // 2. Existing back card uses default cardback or placeholder
-                            // 3. Existing back card has undefined imageId
-                            const needsBackArt = !existingBack ||
-                                existingBack.usesDefaultCardback ||
-                                (!!existingBack.imageId && existingBack.source === ImageSource.Cardback) ||
-                                !existingBack.imageId;
-
-                            // Check if the current card name matches the BACK face name.
-                            // If so, the user imported the back face, but we are converting it to the front face.
-                            // We need to fetch the FRONT face art.
-                            const isBackFaceImport = card.name.trim().toLowerCase() === back.name.trim().toLowerCase();
-
-                            // Use captured settings snapshot for consistent behavior
-                            const preferredSource = settingsSnapshot.preferredArtSource;
-
-                            // Process Back Art (for front-face imports that need back art)
-                            if (needsBackArt) {
-                                try {
-                                    if (preferredSource === 'mpc') {
-                                        // MPC art fetching
-                                        const mpcResults = await searchMpcAutofill(back.name);
-                                        if (mpcResults && mpcResults.length > 0) {
-                                            const favSources = new Set(settingsSnapshot.favoriteMpcSources);
-                                            const favTags = new Set(settingsSnapshot.favoriteMpcTags);
-                                            const bestBack = pickBestMpcCard(mpcResults, favSources, favTags);
-
-                                            if (bestBack) {
-                                                const backUrl = getMpcAutofillImageUrl(bestBack.identifier);
-                                                const imgId = await addRemoteImage([backUrl], 1, 'mpc');
-                                                if (imgId) backArtMap.set(card.uuid, imgId);
-                                            }
-                                        }
-                                    } else {
-                                        // Scryfall art: use image URL from enriched data's card_faces
-                                        const backImageUrl = back.image_uris?.large || back.image_uris?.png || back.image_uris?.normal;
-                                        if (backImageUrl) {
-                                            const imgId = await addRemoteImage([backImageUrl], 1, ImageSource.Scryfall);
-                                            if (imgId) backArtMap.set(card.uuid, imgId);
-                                        }
-                                    }
-                                } catch (e) {
-                                    console.warn(`[Enrichment] Failed to fetch back art for ${back.name}`, e);
-                                }
-                            }
-
-                            // Process Front Art (for back-face imports that need front art)
-                            if (isBackFaceImport) {
-                                try {
-                                    if (preferredSource === 'mpc') {
-                                        // MPC art fetching
-                                        const mpcResults = await searchMpcAutofill(front.name);
-                                        if (mpcResults && mpcResults.length > 0) {
-                                            const favSources = new Set(settingsSnapshot.favoriteMpcSources);
-                                            const favTags = new Set(settingsSnapshot.favoriteMpcTags);
-                                            const bestFront = pickBestMpcCard(mpcResults, favSources, favTags);
-
-                                            if (bestFront) {
-                                                const frontUrl = getMpcAutofillImageUrl(bestFront.identifier);
-                                                const imgId = await addRemoteImage([frontUrl], 1, 'mpc');
-                                                if (imgId) frontArtMap.set(card.uuid, imgId);
-                                            }
-                                        }
-                                    } else {
-                                        // Scryfall art: use image URL from enriched data's card_faces
-                                        const frontImageUrl = front.image_uris?.large || front.image_uris?.png || front.image_uris?.normal;
-                                        if (frontImageUrl) {
-                                            const imgId = await addRemoteImage([frontImageUrl], 1, ImageSource.Scryfall);
-                                            if (imgId) frontArtMap.set(card.uuid, imgId);
-                                        }
-                                    }
-                                } catch (e) {
-                                    console.warn(`[Enrichment] Failed to fetch front art for ${front.name}`, e);
-                                }
-                            }
-                        }
-                    }));
-
-
-                    // Update each card in DB (Merging cached and fetched data) using bulk operations
+                    const own = new Set(ownPictures.values());
+                    const unused = [...backPictures.values(), ...frontPictures.values()].filter((picture) => !own.has(picture));
                     await db.transaction("rw", db.cards, async () => {
-                        // Prepare bulk updates
-                        const successUpdates: { key: string; changes: Partial<CardOption> }[] = [];
-                        const retryUpdates: { key: string; changes: Partial<CardOption> }[] = [];
-                        const newCards: CardOption[] = [];
-
                         for (const card of batch) {
-                            const data = responseMap.get(card.uuid);
+                            const stored = await stillAskedAbout(card);
+                            if (!stored) continue;
+                            const data = dataOf.get(card.uuid);
+                            if (!data) {
+                                await noteFailedTry(stored, processedCardsRef.current);
+                                continue;
+                            }
 
-                            if (data) {
-                                // Default updates (for single face or DFC front)
-                                // Default updates (for single face or DFC front)
-                                const updates: Partial<CardOption> = {
-                                    // Protect Custom/User Uploads from having their name/set/number identifying info overwritten
-                                    // They only want enrichment for token_parts, colors, etc.
-                                    ...(card.isUserUpload ? {} : {
-                                        name: data.name,
-                                        set: data.set || card.set,
-                                        number: data.number || card.number,
-                                        type_line: data.type_line,
-                                        mana_cost: data.mana_cost,
-                                    }),
+                            const updates: Partial<CardOption> = {
+                                // Uploads keep their name, set and number; they only take colors, token_parts and the like
+                                ...(stored.isUserUpload ? {} : {
+                                    name: data.name,
+                                    set: data.set || stored.set,
+                                    number: data.number || stored.number,
+                                    type_line: data.type_line,
+                                    mana_cost: data.mana_cost,
+                                }),
+                                colors: data.colors,
+                                cmc: data.cmc,
+                                rarity: data.rarity,
+                                lang: data.lang,
+                                needsEnrichment: false,
+                                enrichmentRetryCount: undefined,
+                                enrichmentNextRetryAt: undefined,
+                                // Only when the catalogue answered about tokens, so an existing needs_token is not cleared
+                                ...(data.token_parts !== undefined ? {
+                                    token_parts: data.token_parts,
+                                    needs_token: data.token_parts.length > 0,
+                                } : {}),
+                                isToken: data.type_line?.toLowerCase().includes('token') || undefined,
+                            };
 
-                                    colors: data.colors,
-                                    cmc: data.cmc,
-                                    rarity: data.rarity,
-                                    lang: data.lang,
-                                    needsEnrichment: false,
-                                    enrichmentRetryCount: undefined,
-                                    enrichmentNextRetryAt: undefined,
-                                    // Token support - only update if server returned token data
-                                    // (don't overwrite existing needs_token: true with false)
-                                    ...(data.token_parts !== undefined ? {
-                                        token_parts: data.token_parts,
-                                        needs_token: data.token_parts.length > 0,
-                                    } : {}),
-                                    // Detect if this card IS a token based on type_line
-                                    isToken: data.type_line?.toLowerCase().includes('token') || undefined,
-                                };
+                            // Two-faced card: each side gets its own face's data. Uploads are cards of their own.
+                            if (data.faces && !stored.isUserUpload) {
+                                const [front, back] = data.faces;
+                                updates.name = front.name;
+                                updates.type_line = front.type_line || data.type_line;
+                                updates.mana_cost = front.mana_cost || data.mana_cost;
+                                updates.colors = front.colors || data.colors;
 
-                                // DFC Handling - skip for user uploads (they want standalone custom cards)
-                                if (!card.isUserUpload && data.card_faces && data.card_faces.length >= 2 && data.layout && ['transform', 'modal_dfc', 'mdfc', 'double_faced_token', 'flip', 'adventure'].includes(data.layout)) {
-                                    // 1. Update Front Face (Name, Type, Stats)
-                                    const front = data.card_faces[0];
-                                    updates.name = front.name;
-                                    updates.type_line = front.type_line || data.type_line;
-                                    updates.mana_cost = front.mana_cost || data.mana_cost;
-                                    updates.colors = front.colors || data.colors;
-
-                                    // 2. Handle Back Face
-                                    const back = data.card_faces[1];
-                                    const existingBack = card.linkedBackId ? backCardMap.get(card.linkedBackId) : null;
-                                    const newBackArtId = backArtMap.get(card.uuid);
-                                    const newFrontArtId = frontArtMap.get(card.uuid);
-
-                                    // Apply Front Art Fix if needed (for back-face imports)
-                                    if (newFrontArtId) {
-                                        updates.imageId = newFrontArtId;
-                                        updates.usesDefaultCardback = false;
-                                        // Ensure we mark it as NOT user upload so it behaves like a normal MPC card
-                                        updates.isUserUpload = false;
-                                        // Since we swapped the identity to Front, but the user imported the Back name, flip it to show the Back.
-                                        updates.isFlipped = true;
-                                    }
-
-                                    if (existingBack) {
-                                        // Update existing back link
-                                        const backChanges: Partial<CardOption> = {
-                                            name: back.name,
-                                            type_line: back.type_line,
-                                            mana_cost: back.mana_cost,
-                                            colors: back.colors,
-                                            needsEnrichment: false,
-                                            source: newBackArtId ? (settingsSnapshot.preferredArtSource === 'mpc' ? ImageSource.MPC : ImageSource.Scryfall) : (existingBack.usesDefaultCardback ? ImageSource.Cardback : existingBack.source)
-                                        };
-                                        if (newBackArtId) {
-                                            backChanges.imageId = newBackArtId;
-                                            backChanges.usesDefaultCardback = false;
-                                        }
-                                        successUpdates.push({
-                                            key: existingBack.uuid,
-                                            changes: backChanges
-                                        });
-
-                                    } else {
-                                        // Create New Back Card
-                                        const backUuid = generateUUID();
-                                        const newBackCard: CardOption = {
-                                            uuid: backUuid,
-                                            name: back.name,
-                                            type_line: back.type_line || "",
-                                            mana_cost: back.mana_cost || "",
-                                            colors: back.colors || [],
-                                            set: data.set || card.set || "",
-                                            number: data.number || card.number || "",
-                                            order: card.order,
-                                            isUserUpload: false,
-                                            linkedFrontId: card.uuid,
-
-                                            imageId: newBackArtId, // Might be undefined -> placeholder
-                                            usesDefaultCardback: !newBackArtId,
-
-                                            needsEnrichment: false,
-                                            source: settingsSnapshot.preferredArtSource === 'mpc' ? ImageSource.MPC : ImageSource.Scryfall,
-                                        };
-
-                                        newCards.push(newBackCard);
-                                        updates.linkedBackId = backUuid;
-                                    }
+                                const frontPicture = frontPictures.get(card.uuid);
+                                if (frontPicture) {
+                                    unused.splice(unused.indexOf(frontPicture), 1);
+                                    // The previous picture goes to the back, or is released
+                                    const had = ownPictures.get(card.uuid);
+                                    if (had) unused.push(had);
+                                    updates.imageId = frontPicture.imageId;
+                                    updates.source = frontPicture.source.id as ImageSource;
+                                    Object.assign(updates, bleedFieldsFor(frontPicture.imageId, frontPicture.source.bleed === "built-in"));
+                                    updates.usesDefaultCardback = false;
+                                    updates.isUserUpload = false;
+                                    // The user asked for the second face, so the card shows its back
+                                    updates.isFlipped = true;
                                 }
 
-                                successUpdates.push({
-                                    key: card.uuid,
-                                    changes: updates,
-                                });
-                                processedCardsRef.current.add(card.uuid);
-                            } else {
-                                // Error handling
-                                const retryCount = (card.enrichmentRetryCount ?? 0) + 1;
-                                if (retryCount >= ENRICHMENT_RETRY_CONFIG.maxRetries) {
-                                    console.warn(`[Metadata] Max retries exceeded for: ${card.name} (UUID: ${card.uuid})`);
-                                    retryUpdates.push({
-                                        key: card.uuid,
-                                        changes: {
-                                            needsEnrichment: false,
-                                            enrichmentRetryCount: retryCount,
-                                        },
+                                const backPicture = backPictures.get(card.uuid);
+                                const pictureFields: Partial<CardOption> = backPicture ? {
+                                    imageId: backPicture.imageId,
+                                    source: backPicture.source.id as ImageSource,
+                                    ...bleedFieldsFor(backPicture.imageId, backPicture.source.bleed === "built-in"),
+                                    usesDefaultCardback: false,
+                                } : {};
+                                const read = backs.get(card.linkedBackId ?? "");
+                                const storedBack = stored.linkedBackId ? await db.cards.get(stored.linkedBackId) : undefined;
+                                if (!storedBack) {
+                                    const uuid = generateUUID();
+                                    if (backPicture) unused.splice(unused.indexOf(backPicture), 1);
+                                    await db.cards.add({
+                                        uuid,
+                                        name: back.name,
+                                        type_line: back.type_line || "",
+                                        mana_cost: back.mana_cost || "",
+                                        colors: back.colors || [],
+                                        order: stored.order,
+                                        projectId: stored.projectId,
+                                        isUserUpload: false,
+                                        linkedFrontId: stored.uuid,
+                                        needsEnrichment: false,
+                                        game,
+                                        source: pictureSourceOf(game) as ImageSource,
+                                        usesDefaultCardback: true, // placeholder until a picture is found
+                                        ...pictureFields,
                                     });
-                                    processedCardsRef.current.add(card.uuid);
-                                } else {
-                                    const nextRetryAt = Date.now() + getRetryDelay(retryCount - 1);
-                                    retryUpdates.push({
-                                        key: card.uuid,
-                                        changes: {
-                                            enrichmentRetryCount: retryCount,
-                                            enrichmentNextRetryAt: nextRetryAt,
-                                        },
+                                    updates.linkedBackId = uuid;
+                                } else if (
+                                    read && storedBack.uuid === read.uuid && storedBack.imageId === read.imageId
+                                    && (backIsOpen(storedBack) || sameText(storedBack.name, back.name))
+                                ) {
+                                    // Leaves alone a back chosen in the meantime, or one that is not the second face
+                                    if (backPicture) unused.splice(unused.indexOf(backPicture), 1);
+                                    await db.cards.update(storedBack.uuid, {
+                                        name: back.name,
+                                        type_line: back.type_line,
+                                        mana_cost: back.mana_cost,
+                                        colors: back.colors,
+                                        needsEnrichment: false,
+                                        ...pictureFields,
                                     });
                                 }
                             }
-                        }
 
-                        // Write updates
-                        if (newCards.length > 0) {
-                            await db.cards.bulkAdd(newCards);
-                        }
-                        if (successUpdates.length > 0) {
-                            await db.cards.bulkUpdate(successUpdates);
-                        }
-                        if (retryUpdates.length > 0) {
-                            await db.cards.bulkUpdate(retryUpdates);
+                            await db.cards.update(stored.uuid, updates);
+                            processedCardsRef.current.add(card.uuid);
                         }
                     });
+                    for (const picture of unused) await removeImageRef(picture.imageId);
 
                 } catch (error) {
                     if ((error as Error).name === "AbortError") {
@@ -532,28 +347,19 @@ export function useCardEnrichment() {
                     }
                     console.error("[Metadata] Batch error:", error);
 
-                    // Retry logic for failed batch
+                    // The catalogue could not be asked: the cards still waiting are not tried again
                     await db.transaction("rw", db.cards, async () => {
-                        const updates: { key: string; changes: Partial<CardOption> }[] = [];
                         for (const card of batch) {
-                            const retryCount = (card.enrichmentRetryCount ?? 0) + 1;
-                            updates.push({
-                                key: card.uuid,
-                                changes: {
-                                    needsEnrichment: false,
-                                    enrichmentRetryCount: retryCount
-                                }
-                            });
+                            const stored = await stillAskedAbout(card);
+                            if (stored) await db.cards.update(stored.uuid, { needsEnrichment: false, enrichmentRetryCount: (stored.enrichmentRetryCount ?? 0) + 1 });
                         }
-                        if (updates.length > 0) await db.cards.bulkUpdate(updates);
                     });
                 }
             }
 
-            // Mark enrichment complete for MPC imports that await it
+            // MPC imports await this
             getCurrentSession()?.markEnrichmentComplete();
 
-            // Hide metadata toast
             useToastStore.getState().hideMetadataToast();
 
             setEnrichmentProgress(null);
@@ -562,7 +368,6 @@ export function useCardEnrichment() {
         }
     }, []);
 
-    // Trigger enrichment when cards are added.
     useEffect(() => {
         const checkAndEnrich = async () => {
             const projectId = useProjectStore.getState().currentProjectId;
@@ -582,18 +387,14 @@ export function useCardEnrichment() {
         return () => {
             clearTimeout(initialTimer);
             clearInterval(retryInterval);
-            // Note: abort is handled by cancelAllProcessing from cancellationService
+            // The request itself is aborted by cancelAllProcessing (cancellationService)
         };
     }, [enrichCards]);
 
-    // Listen for database changes.
     useEffect(() => {
-        // Track timeout ID for cleanup
         let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-        // Trigger enrichment after short delay.
         const handler = () => {
-            // Clear any existing timeout to avoid multiple triggers
             if (timeoutId) clearTimeout(timeoutId);
 
             timeoutId = setTimeout(() => {
@@ -603,18 +404,15 @@ export function useCardEnrichment() {
             }, 1500);
         };
 
-        // Subscribe to creating hook
         db.cards.hook("creating", handler);
 
         return () => {
-            // Clean up timeout to prevent calls after unmount
             if (timeoutId) clearTimeout(timeoutId);
             db.cards.hook("creating").unsubscribe(handler);
         };
     }, [enrichCards]);
 
     const cancelEnrichment = useCallback(() => {
-        // Use the shared cancellation service to abort
         getEnrichmentAbortController().abort();
         setEnrichmentProgress(null);
     }, []);

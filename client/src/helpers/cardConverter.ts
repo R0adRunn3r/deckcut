@@ -1,30 +1,57 @@
-
-import { ImageSource, type CardOption, type ScryfallCard } from "../../../shared/types";
+import { ImageSource, type CardOption, type CardOverrides, type ScryfallCard } from "../../../shared/types";
 import { addRemoteImage, createLinkedBackCardsBulk } from "./dbUtils";
-import { undoableAddCards } from "./undoableActions";
+import { undoableAddCards, type ImportStep } from "./undoableActions";
+import { DEFAULT_GAME } from "@/games/descriptions";
+
+export interface CardOrigin {
+    game: string;
+    source: ImageSource;
+}
+
+const DEFAULT_ORIGIN: CardOrigin = { game: DEFAULT_GAME, source: ImageSource.Scryfall };
 
 export interface ResolvedCardData {
     cardsToAdd: (Omit<CardOption, "uuid" | "order"> & { order?: number; imageId?: string })[];
-    backCardTasks: { frontIndex: number; backImageId: string; backName: string, source?: ImageSource }[];
+    backCardTasks: BackCardTask[];
 }
 
-/**
- * Converts a ScryfallCard object (from API) into local CardOption objects aimed for the DB.
- * Handles DFCs (fetching back images), tokens (flagging), and quantity replication.
- */
+export interface BackCardTask {
+    /** Index in cardsToAdd */
+    frontIndex: number;
+    backImageId: string;
+    backName: string;
+    source?: ImageSource;
+    hasBuiltInBleed?: boolean;
+    overrides?: CardOverrides;
+    usesDefaultCardback?: boolean;
+    /** The printing shown on the back, when known */
+    printing?: Pick<CardOption, "set" | "number" | "ref">;
+}
+
+/** The optional fields a game module sets on a printing; absent ones are left out rather than set to undefined. */
+export function cardDetailsOf({ ref, variant, attributes }: ScryfallCard): Pick<CardOption, "ref" | "variant" | "attributes"> {
+    return {
+        ...(ref !== undefined ? { ref } : {}),
+        ...(variant !== undefined ? { variant } : {}),
+        ...(attributes !== undefined ? { attributes } : {}),
+    };
+}
+
+/** Turns a catalogue card into `quantity` cards ready to store. Writes the image records, not the cards. */
 export async function convertScryfallToCardOptions(
     card: ScryfallCard,
     quantity: number,
     options: {
         category?: string;
         isToken?: boolean;
-        isBackFaceImport?: boolean; // If user requested the back face name specifically
-        projectId?: string; // Optional for compatibility/migrations, but highly recommended
+        /** The user asked for the card by its back face's name: the cards are added flipped */
+        isBackFaceImport?: boolean;
+        projectId?: string;
+        origin?: CardOrigin;
     } = {}
 ): Promise<ResolvedCardData> {
-    const { category, isToken: forceToken, isBackFaceImport = false, projectId } = options;
+    const { category, isToken: forceToken, isBackFaceImport = false, projectId, origin = DEFAULT_ORIGIN } = options;
 
-    // DFC handling
     const hasDfcBack = card.card_faces && card.card_faces.length > 1;
     let backImageId: string | undefined;
     let backFaceName: string | undefined;
@@ -36,30 +63,21 @@ export async function convertScryfallToCardOptions(
         backFaceName = backFace.name;
         frontImageUrl = frontFace.imageUrl;
 
-        // Fetch back face image with refCount=1.
-        // NOTE: All quantity copies of this DFC will share the SAME back image entry.
-        // The image entry is created once, and each card's back card links to it.
-        // createLinkedBackCardsBulk handles ref counting when linking individual back cards.
+        // No references yet: createLinkedBackCardsBulk adds one for each back it links
         if (backFace.imageUrl) {
-            backImageId = await addRemoteImage([backFace.imageUrl], 1, 'scryfall');
+            backImageId = await addRemoteImage([backFace.imageUrl], 0, origin.source);
         }
     }
 
-    // Resolve Main Image ID
     let mainImageId: string | undefined;
     if (isBackFaceImport && frontImageUrl) {
-        // User imported back face name - fetch front face art for the card (but we will flip it)
-        mainImageId = await addRemoteImage([frontImageUrl], quantity, 'scryfall', card.prints);
+        mainImageId = await addRemoteImage([frontImageUrl], quantity, origin.source, card.prints);
     } else {
-        // Normal case
-        mainImageId = await addRemoteImage(card.imageUrls ?? [], quantity, 'scryfall', card.prints);
+        mainImageId = await addRemoteImage(card.imageUrls ?? [], quantity, origin.source, card.prints);
     }
 
-    // Token Detection
-    // Use explicit flag OR detect from type_line
     const isToken = forceToken || card.type_line?.toLowerCase().includes('token') || false;
 
-    // Create Card Objects
     const cardsToAdd: (Omit<CardOption, "uuid" | "order"> & { order?: number; imageId?: string })[] = [];
 
     for (let i = 0; i < quantity; i++) {
@@ -70,7 +88,6 @@ export async function convertScryfallToCardOptions(
             lang: card.lang,
             isUserUpload: false,
             imageId: mainImageId,
-            // If user imported back face name, flip the card to show back face
             isFlipped: isBackFaceImport || undefined,
             colors: card.colors,
             cmc: card.cmc,
@@ -81,23 +98,22 @@ export async function convertScryfallToCardOptions(
             needs_token: card.needs_token,
             isToken,
             category,
-            needsEnrichment: false,  // Scryfall data is complete
+            needsEnrichment: false,  // the catalogue's data is complete
             projectId,
-            source: ImageSource.Scryfall,
+            source: origin.source,
+            game: origin.game,
+            ...cardDetailsOf(card),
         });
     }
 
-    // Prepare Back Card Tasks
     const backCardTasks = [];
     if (hasDfcBack && backImageId) {
-        // We just return the data needed to create back cards, we don't create them here
-        // to keep this function relatively pure regarding DB writes (except addRemoteImage cache)
         for (let i = 0; i < quantity; i++) {
             backCardTasks.push({
-                frontIndex: i, // Index relative to cardsToAdd
+                frontIndex: i,
                 backImageId,
                 backName: backFaceName || 'Back',
-                source: ImageSource.Scryfall
+                source: origin.source
             });
         }
     }
@@ -105,26 +121,21 @@ export async function convertScryfallToCardOptions(
     return { cardsToAdd, backCardTasks };
 }
 
-/**
- * Helper to execute the adding of cards to the DB.
- * Used by streamCards (and potentially ImportOrchestrator for direct adds).
- */
 export async function persistResolvedCards(
     data: ResolvedCardData,
-    options: { startOrder?: number } = {}
+    options: { startOrder?: number; step?: ImportStep } = {}
 ) {
     if (data.cardsToAdd.length === 0) return [];
 
-    const added = await undoableAddCards(data.cardsToAdd, options.startOrder !== undefined ? { startOrder: options.startOrder } : undefined);
+    const added = await undoableAddCards(data.cardsToAdd, options.startOrder !== undefined || options.step ? options : undefined);
 
-    // Handle Linked Back Cards
     if (data.backCardTasks.length > 0) {
         await createLinkedBackCardsBulk(
             data.backCardTasks.map(task => ({
                 frontUuid: added[task.frontIndex].uuid,
                 backImageId: task.backImageId,
                 backName: task.backName,
-                options: { source: task.source }
+                options: { source: task.source, hasBuiltInBleed: task.hasBuiltInBleed, usesDefaultCardback: task.usesDefaultCardback, overrides: task.overrides, printing: task.printing }
             }))
         );
     }

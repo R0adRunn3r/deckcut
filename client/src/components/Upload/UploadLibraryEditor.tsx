@@ -2,7 +2,9 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { TextInput } from 'flowbite-react';
 import { X, Star, Trash2, Link2, Unlink, Plus } from 'lucide-react';
-import { ResponsiveModal, FloatingZoomPanel } from '../common';
+import { ResponsiveModal } from '../common/ResponsiveModal';
+import { ModalBox } from "@/components/common/ModalBox";
+import { FloatingZoomPanel } from '../common/FloatingZoomPanel';
 import { UploadLibraryContextMenu, type UploadContextMenuState } from './UploadLibraryContextMenu';
 import {
     getUploadLibraryItems,
@@ -103,7 +105,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
         setConfirmDeleteHashes(null);
         await refreshItems();
         const count = hashes.length;
-        useToastStore.getState().showSuccessToast(count === 1 ? 'upload deleted' : `${count} uploads deleted`);
+        useToastStore.getState().showDoneToast(count === 1 ? 'Upload deleted' : `${count} uploads deleted`);
     }, [refreshItems]);
 
     const handleBulkFavorite = useCallback(async (isFavorite: boolean) => {
@@ -120,7 +122,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
         setLinkFrontHash(null);
         setSelectedHashes(new Set());
         await refreshItems();
-        useToastStore.getState().showSuccessToast('Faces linked');
+        useToastStore.getState().showDoneToast('Faces linked');
     }, [linkDialogHashes, linkFrontHash, refreshItems]);
 
     const handleUnlink = useCallback(async (hashes: string[]) => {
@@ -194,7 +196,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
         if (flippedUuids.length > 0) {
             useSelectionStore.getState().setFlipped(flippedUuids, true);
         }
-        useToastStore.getState().showSuccessToast(
+        useToastStore.getState().showDoneToast(
             frontItems.length === 1 ? 'Added to project' : `${frontItems.length} cards added to project`
         );
     }, [items]);
@@ -211,7 +213,8 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
     const scrollContainerRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        if (!isOpen) return;
+        // A dialog over the editor handles its own keys
+        if (!isOpen || confirmDeleteHashes || linkDialogHashes) return;
         const handler = (e: KeyboardEvent) => {
             if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
                 return;
@@ -234,7 +237,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
         };
         window.addEventListener('keydown', handler, { capture: true });
         return () => window.removeEventListener('keydown', handler, { capture: true });
-    }, [isOpen, selectedHashes]);
+    }, [isOpen, selectedHashes, confirmDeleteHashes, linkDialogHashes]);
 
     if (!isOpen) return null;
 
@@ -298,7 +301,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
                                 {selectedHashes.size === 2 && (
                                     <button
                                         onClick={openLinkDialog}
-                                        className="px-3 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
+                                        className="px-3 py-1.5 text-xs rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
                                     >
                                         <Link2 className="w-3.5 h-3.5 inline mr-1" />Link Faces
                                     </button>
@@ -306,7 +309,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
                                 {hasLinkedSelected && (
                                     <button
                                         onClick={() => handleUnlink(Array.from(selectedHashes))}
-                                        className="px-3 py-1.5 text-xs rounded-lg bg-orange-600 hover:bg-orange-700 text-white transition-colors"
+                                        className="px-3 py-1.5 text-xs rounded-lg bg-gray-500 hover:bg-gray-600 dark:bg-gray-600 dark:hover:bg-gray-500 text-white transition-colors"
                                     >
                                         <Unlink className="w-3.5 h-3.5 inline mr-1" />Unlink
                                     </button>
@@ -361,7 +364,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
 
             {confirmDeleteHashes && createPortal(
                 <div className="fixed inset-0 z-200000 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setConfirmDeleteHashes(null)}>
-                    <div className="bg-white dark:bg-gray-800 rounded-xl p-6 max-w-sm mx-4 shadow-2xl" onClick={e => e.stopPropagation()}>
+                    <ModalBox label="Delete uploads?" onClose={() => setConfirmDeleteHashes(null)} className="bg-white dark:bg-gray-800 rounded-xl p-6 max-w-sm mx-4 shadow-2xl" onClick={e => e.stopPropagation()}>
                         <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">Delete uploads?</h3>
                         <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
                             {confirmDeleteHashes.length === 1
@@ -376,7 +379,7 @@ export function UploadLibraryEditor({ isOpen, onClose }: UploadLibraryEditorProp
                                 Delete
                             </button>
                         </div>
-                    </div>
+                    </ModalBox>
                 </div>, document.body
             )}
 

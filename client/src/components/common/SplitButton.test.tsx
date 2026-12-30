@@ -230,5 +230,52 @@ describe('SplitButton', () => {
         fireEvent.mouseDown(document.body);
         expect(onClose).toHaveBeenCalled();
     });
+
+    it('lists actions after the options, below a divider, and runs one after closing the menu', () => {
+        const onClose = vi.fn();
+        const onSelect = vi.fn();
+        const run = vi.fn();
+        render(
+            <SplitButton
+                label="Test Button"
+                color="gray"
+                onClick={vi.fn()}
+                isOpen={true}
+                onToggle={vi.fn()}
+                onClose={onClose}
+                options={mockOptions}
+                value="mode1"
+                onSelect={onSelect}
+                menuActions={[{ label: 'Import list', description: 'A list of pictures', onSelect: run }]}
+            />
+        );
+
+        const action = screen.getByRole('button', { name: /Import list/ });
+        expect(action.textContent).toBe('Import listA list of pictures');
+        const separator = screen.getByRole('separator');
+        expect(separator.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Mode 2').compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        fireEvent.click(action);
+        expect(onClose).toHaveBeenCalled();
+        expect(run).toHaveBeenCalled();
+        expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('has no divider without actions', () => {
+        render(
+            <SplitButton
+                label="Test Button"
+                color="gray"
+                onClick={vi.fn()}
+                isOpen={true}
+                onToggle={vi.fn()}
+                onClose={vi.fn()}
+                options={mockOptions}
+                value="mode1"
+                onSelect={vi.fn()}
+            />
+        );
+        expect(screen.queryByRole('separator')).toBeNull();
+    });
 });
 

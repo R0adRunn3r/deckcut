@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures';
+import { openApp } from './test-helpers';
 
 /**
  * Artwork Highlighting E2E Tests
@@ -6,7 +7,7 @@ import { test, expect } from './fixtures';
 test.describe('Artwork Highlighting', () => {
     test.beforeEach(async ({ page, browserName }) => {
         test.skip(browserName === 'webkit', 'WebKit is flaky in this environment');
-        await page.goto('/');
+        await openApp(page);
     });
 
     test('should open modal from card click', async ({ page, browserName }) => {

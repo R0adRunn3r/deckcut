@@ -1,15 +1,9 @@
-/**
- * ColorPicker - Reusable color picker with hex input
- * Uses react-colorful for themeable popover
- */
-
 import { memo, useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { HexColorPicker } from 'react-colorful';
 import { Pipette, ChevronUp, ChevronDown } from 'lucide-react';
 import { useFloating, offset, flip, shift } from '@floating-ui/react';
 
-// Compact spin input for color values
 interface SpinInputProps {
     value: number;
     min: number;
@@ -43,7 +37,7 @@ function SpinInput({ value, min, max, onChange, label }: SpinInputProps) {
                     value={value}
                     onChange={handleChange}
                     onKeyDown={handleKeyDown}
-                    className="w-12 h-7 px-1 pr-5 font-mono text-xs text-center text-gray-500 dark:text-gray-400 bg-gray-200 dark:bg-gray-600 rounded border-0 outline-none focus:ring-1 focus:ring-blue-500 [appearance:textfield]"
+                    className="w-12 h-7 px-1 pr-5 font-mono text-xs text-center text-gray-500 dark:text-gray-300 bg-gray-200 dark:bg-gray-600 rounded border-0 outline-none focus:ring-1 focus:ring-blue-500 [appearance:textfield]"
                 />
                 <div className="absolute right-0.5 top-0.5 bottom-0.5 w-4 flex flex-col opacity-0 group-hover:opacity-100 transition-opacity">
                     <button
@@ -64,26 +58,23 @@ function SpinInput({ value, min, max, onChange, label }: SpinInputProps) {
                     </button>
                 </div>
             </div>
-            <span className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">{label}</span>
+            <span className="text-[10px] text-gray-500 dark:text-gray-300 mt-0.5">{label}</span>
         </div>
     );
 }
 
 interface ColorPickerProps {
-    /** Label displayed above the picker */
     label: string;
-    /** Current color value (hex) */
+    /** Hex, e.g. "#1f2937" */
     value: string;
-    /** Called on every color change (live preview) */
+    /** Called on every change, for live preview */
     onChange: (value: string) => void;
-    /** Optional: Called when user finishes picking (closes popover or blurs text input) - useful for undo tracking */
+    /** Called when picking ends (popover closed or text input blurred), for undo tracking */
     onChangeEnd?: (value: string, previousValue: string) => void;
 }
 
-// Check if EyeDropper API is available
 const supportsEyeDropper = typeof window !== 'undefined' && 'EyeDropper' in window;
 
-// Hex to RGB conversion
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
     const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
     return result
@@ -95,7 +86,6 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
         : { r: 0, g: 0, b: 0 };
 }
 
-// RGB to Hex conversion
 function rgbToHex(r: number, g: number, b: number): string {
     return '#' + [r, g, b].map(x => {
         const hex = Math.max(0, Math.min(255, x)).toString(16);
@@ -103,7 +93,6 @@ function rgbToHex(r: number, g: number, b: number): string {
     }).join('');
 }
 
-// RGB to HSL conversion
 function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
     r /= 255; g /= 255; b /= 255;
     const max = Math.max(r, g, b), min = Math.min(r, g, b);
@@ -122,7 +111,6 @@ function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: n
     return { h: Math.round(h * 360), s: Math.round(s * 100), l: Math.round(l * 100) };
 }
 
-// HSL to RGB conversion
 function hslToRgb(h: number, s: number, l: number): { r: number; g: number; b: number } {
     h /= 360; s /= 100; l /= 100;
     let r, g, b;
@@ -153,20 +141,18 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
     const [colorMode, setColorMode] = useState<ColorMode>('rgb');
     const valueOnOpenRef = useRef<string>(value);
 
-    // Floating UI for positioning with flip/shift (no autoUpdate - close on scroll instead)
+    // No autoUpdate: the popover closes on scroll instead
     const { refs, floatingStyles } = useFloating({
         open: isOpen,
         placement: 'bottom-start',
         middleware: [offset(4), flip(), shift()],
     });
 
-    // Store value when popover opens for onChangeEnd callback
     const handleOpen = useCallback(() => {
         valueOnOpenRef.current = value;
         setIsOpen(true);
     }, [value]);
 
-    // Handle popover close - call onChangeEnd if value changed
     const handleClose = useCallback(() => {
         if (isOpen && onChangeEnd && valueOnOpenRef.current !== value && value) {
             onChangeEnd(value, valueOnOpenRef.current);
@@ -174,7 +160,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
         setIsOpen(false);
     }, [isOpen, onChangeEnd, value]);
 
-    // Close popover when clicking outside or scrolling
     useEffect(() => {
         if (!isOpen) return;
 
@@ -201,7 +186,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
         };
     }, [isOpen, handleClose, refs]);
 
-    // Handle text input change with onChangeEnd on blur
     const handleTextChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         onChange(e.target.value);
     }, [onChange]);
@@ -217,7 +201,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
         valueOnOpenRef.current = value;
     }, [value]);
 
-    // Eyedropper handler
     const handleEyeDropper = useCallback(async () => {
         if (!supportsEyeDropper) return;
         try {
@@ -230,11 +213,10 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                 valueOnOpenRef.current = result.sRGBHex;
             }
         } catch {
-            // User canceled or API not supported
+            // open() rejects when the user cancels
         }
     }, [onChange, onChangeEnd]);
 
-    // RGB handlers
     const rgb = hexToRgb(value);
     const handleRgbChange = useCallback((channel: 'r' | 'g' | 'b', val: number) => {
         const current = hexToRgb(value);
@@ -242,7 +224,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
         onChange(rgbToHex(current.r, current.g, current.b));
     }, [value, onChange]);
 
-    // HSL handlers
     const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
     const handleHslChange = useCallback((channel: 'h' | 's' | 'l', val: number) => {
         const current = rgbToHsl(hexToRgb(value).r, hexToRgb(value).g, hexToRgb(value).b);
@@ -254,7 +235,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
         <div className="mb-2">
             <label className="block text-xs text-gray-700 dark:text-gray-200 font-medium mb-1 select-none">{label}</label>
             <div className="flex items-center gap-2">
-                {/* Color swatch button */}
                 <button
                     ref={refs.setReference}
                     type="button"
@@ -263,7 +243,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                     style={{ backgroundColor: value }}
                     title="Click to pick color"
                 />
-                {/* Hex input */}
                 <input
                     type="text"
                     value={value}
@@ -274,7 +253,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                     placeholder="#000000"
                 />
             </div>
-            {/* Popover - rendered via portal with Floating UI for smooth positioning */}
             {isOpen && createPortal(
                 <div
                     ref={refs.setFloating}
@@ -283,9 +261,7 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                 >
                     <HexColorPicker color={value} onChange={onChange} />
 
-                    {/* Row 1: Eyedropper | Color+Hex (centered) | Mode toggle */}
                     <div className="flex items-center mt-3 px-2">
-                        {/* Left: Eyedropper */}
                         <div className="flex-1 flex justify-start">
                             {supportsEyeDropper && (
                                 <button
@@ -298,7 +274,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                                 </button>
                             )}
                         </div>
-                        {/* Center: Color preview + hex input */}
                         <div className="flex-1 flex justify-center items-center gap-1">
                             <div
                                 className="w-7 h-7 rounded shrink-0"
@@ -309,11 +284,10 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                                 type="text"
                                 value={value}
                                 onChange={(e) => onChange(e.target.value)}
-                                className="w-16 h-7 px-1 font-mono text-xs text-center text-gray-500 dark:text-gray-400 bg-gray-200 dark:bg-gray-600 rounded border-0 outline-none focus:ring-1 focus:ring-blue-500"
+                                className="w-16 h-7 px-1 font-mono text-xs text-center text-gray-500 dark:text-gray-300 bg-gray-200 dark:bg-gray-600 rounded border-0 outline-none focus:ring-1 focus:ring-blue-500"
                                 placeholder="#000000"
                             />
                         </div>
-                        {/* Right: Mode toggle */}
                         <div className="flex-1 flex justify-end">
                             <button
                                 type="button"
@@ -326,7 +300,6 @@ export const ColorPicker = memo(function ColorPicker({ label, value, onChange, o
                         </div>
                     </div>
 
-                    {/* Row 2: Value inputs */}
                     <div className="flex items-start gap-1 mt-2">
                         {colorMode === 'rgb' ? (
                             <>

@@ -1,6 +1,4 @@
-/**
- * Async lock for serializing critical sections
- */
+/** FIFO mutex: waiters acquire the lock in the order they asked. */
 export class AsyncLock {
     private locked = false;
     private queue: (() => void)[] = [];
