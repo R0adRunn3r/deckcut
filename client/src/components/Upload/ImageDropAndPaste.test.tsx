@@ -13,6 +13,9 @@ vi.mock("@/helpers/interactionGuards", async (importOriginal) => ({
     isPageViewCovered: () => guards.covered,
 }));
 
+const openProjectFromFile = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@/components/ProjectSelector/projectFileCommands", () => ({ openProjectFromFile }));
+
 import { ImageDropAndPaste } from "./ImageDropAndPaste";
 
 const png = () => new File(["x"], "image.png", { type: "image/png" });
@@ -42,6 +45,7 @@ describe("ImageDropAndPaste", () => {
     beforeEach(() => {
         guards.covered = false;
         importFiles.mockClear();
+        openProjectFromFile.mockClear();
         success = vi.spyOn(useToastStore.getState(), "showSuccessToast").mockImplementation(() => {});
         error = vi.spyOn(useToastStore.getState(), "showErrorToast").mockImplementation(() => {});
     });
@@ -132,6 +136,18 @@ describe("ImageDropAndPaste", () => {
             expect(error).toHaveBeenCalledTimes(1);
             expect(error.mock.calls[0][0]).toMatch(/^Skipped 1 file: only PNG/);
             expect(success).toHaveBeenCalledWith("2 images");
+        });
+
+        it("opens a dropped project file instead of adding cards", async () => {
+            render(<ImageDropAndPaste />);
+            drag("dragenter", ["Files"]);
+            expect(screen.getByText("A project file (.deckcut) opens as a new project")).toBeDefined();
+            const project = new File(["x"], "Lantern Tide.deckcut");
+            drag("drop", ["Files"], [project, png()]);
+            await flush();
+            expect(openProjectFromFile).toHaveBeenCalledExactlyOnceWith(project);
+            expect(importFiles).not.toHaveBeenCalled();
+            expect(error).not.toHaveBeenCalled();
         });
 
         it("ignores drags that start inside the page, like reordering or dragging an image", () => {

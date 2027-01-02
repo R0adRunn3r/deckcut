@@ -2,6 +2,7 @@
 
 ## Since 0.1.0
 
+- Project files: "Save to File" writes the open project, with its settings, cards, your own pictures and card backs, to one `.deckcut` file (a zip of up to 4 GB); "Open File…", or the file dropped on the page, adds it as a new project in any browser.
 - An anonymous visit count without cookies (GoatCounter), a link for a donation and one to the author's other tools.
 - The Deckcut card back is the default of new projects, and the "Rose" one is not included any more; a browser that has it stored keeps it.
 - A second import waits for the one that is running instead of replacing it.

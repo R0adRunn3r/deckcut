@@ -25,8 +25,11 @@ export function followsDefaultCardback(back: Pick<CardOption, "usesDefaultCardba
     return back.usesDefaultCardback ?? (!!back.imageId && back.imageId === defaultCardbackId);
 }
 
+/** Whether the card back is one of the community's, which any device can download by its id. */
+export const isCommunityCardback = (id: string) => id.startsWith(COMMUNITY_CARDBACK);
+
 /** Whether a card back, or what builtinCardbackFor gives in its place, is available on any device. */
-const isShared = (id: string) => id.startsWith(COMMUNITY_CARDBACK) || KNOWN_BUILTIN_CARDBACKS.some((cardback) => cardback.id === id);
+const isShared = (id: string) => isCommunityCardback(id) || KNOWN_BUILTIN_CARDBACKS.some((cardback) => cardback.id === id);
 
 /**
  * A share link does not record its project's default card back: it is taken to be the one more than half of its

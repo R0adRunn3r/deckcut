@@ -55,6 +55,7 @@ What Deckcut has added to the revision of Proxxied it started from:
 - **Two-sided printing with a guided calibration** and printer profiles.
 - **Bleed types:** extend, mirror, soft mirror and solid colour, per project and per card.
 - **Transparency** of uploaded pictures kept in print, and cleaner corners and edges.
+- **Project files:** a project and your own pictures saved to one `.deckcut` file, as a backup or to open on another computer.
 - **Safer projects:** actions stay within the open project, undo brings back a card with its back, and a picture another card still shows is never deleted.
 - **Clearer imports**, a picture archive in sheet order and a layout for narrow windows.
 - **Cleanup and bug fixes** across the app: a tidier codebase, a hardened local server, and many defects fixed in card data, export and page guides. The full list is in the [changelog](CHANGELOG.md).
@@ -124,6 +125,7 @@ Brightness, contrast, saturation, sharpness and noise reduction for each card, w
 ### Everyday use
 
 - Several projects, kept in the browser. Undo and redo, with a history to go back through.
+- **Project files:** save a project, with your own pictures and card backs, to one `.deckcut` file, and open it in another browser or on another computer. Pictures from a game's source are not in the file: they are fetched again.
 - Drag cards to reorder them, sort and filter them, find one by name.
 - Light and dark theme. A layout for phones and narrow windows.
 
@@ -133,7 +135,6 @@ In rough order. It changes with what people ask for.
 
 **Next**
 
-- **Project files.** Save a project with its pictures to one file, to keep a backup or to open it on another computer.
 - **More cutting machines**, Cricut first. This one needs people who own a machine and can try a sheet: [get in touch](#contributing).
 - **Real print resolution, at a glance:** for each card, the DPI it will print at.
 - **More control over the page:** separate horizontal and vertical spacing, empty slots, a page filled with copies, page labels, exporting a range of pages.

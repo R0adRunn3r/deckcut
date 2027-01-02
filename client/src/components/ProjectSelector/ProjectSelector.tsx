@@ -13,6 +13,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useShareSync } from "@/hooks/useShareSync";
 import { debugLog } from "@/helpers/debug";
 import { useServerFeatures } from "@/store/serverStatus";
+import { ProjectFileButtons } from "./ProjectFileButtons";
 
 const LEFT_OUT_SHOWN_MS = 12_000;
 
@@ -337,6 +338,8 @@ export function ProjectSelector() {
                         )}
                     </button>
                 )}
+
+                <ProjectFileButtons />
             </div>
 
             <Modal

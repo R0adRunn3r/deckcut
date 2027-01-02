@@ -7,6 +7,8 @@ type LoadingTask =
   | "Clearing Images"
   | "Exporting ZIP"
   | "Adding Card"
+  | "Saving project file"
+  | "Opening project file"
   | null;
 
 type Store = {

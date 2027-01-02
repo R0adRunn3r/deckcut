@@ -11,6 +11,8 @@ import {
     skippedFilesMessage,
 } from "@/helpers/imageFiles";
 import { isEditableTarget, isPageViewCovered } from "@/helpers/interactionGuards";
+import { PROJECT_FILE_EXTENSION, isProjectFile } from "@/helpers/projectFile";
+import { openProjectFromFile } from "@/components/ProjectSelector/projectFileCommands";
 import { useImageFileImport } from "./useImageFileImport";
 
 const prefersReducedMotion = () =>
@@ -41,6 +43,11 @@ export function ImageDropAndPaste() {
     const acceptRef = useRef(false);
 
     const addFiles = useCallback(async (files: File[], source: "drop" | "paste") => {
+        const projectFiles = files.filter(isProjectFile);
+        if (projectFiles.length > 0) {
+            for (const file of projectFiles) await openProjectFromFile(file);
+            return;
+        }
         const { images, skipped } = partitionImageFiles(files);
         const toast = useToastStore.getState();
         if (skipped.length > 0) toast.showErrorToast(skippedFilesMessage(skipped.length, images.length));
@@ -141,6 +148,7 @@ export function ImageDropAndPaste() {
                     Drop images to add them as cards
                 </p>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{ACCEPTED_IMAGE_FORMATS}</p>
+                <p className="text-sm text-gray-600 dark:text-gray-400">A project file ({PROJECT_FILE_EXTENSION}) opens as a new project</p>
             </div>
         </div>,
         document.body,
